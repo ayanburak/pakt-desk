@@ -18,6 +18,18 @@ pub struct Session {
     pub title: String,
     pub state: SessionState,
     pub approvals: ApprovalMode,
+    pub kind: SessionKind,
+    /// Document the session was started from.
+    pub origin: Option<String>,
+}
+
+/// What a session is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionKind {
+    Lead,
+    /// A side question that shares nothing with the lead conversation.
+    Question,
 }
 
 /// Who decides which operations need an approval.

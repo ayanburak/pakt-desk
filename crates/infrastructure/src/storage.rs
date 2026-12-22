@@ -10,7 +10,7 @@
 // them in its history and a second copy would double the space.
 
 use application::Failure;
-use application::contracts::{ProjectStore, SessionStore};
+use application::contracts::{Draft, DraftStore, ProjectStore, SessionStore};
 use domain::{Body, Entry, EntryId, Project, ProjectId, Session, SessionId};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde_json::{Value, json};
@@ -23,7 +23,8 @@ use std::sync::{Arc, Mutex};
 const APPLICATION: &[&str] = &["CREATE TABLE projects (
     id TEXT PRIMARY KEY, path TEXT NOT NULL UNIQUE, name TEXT NOT NULL, opened TEXT NOT NULL
 ) STRICT;"];
-const PROJECT: &[&str] = &["CREATE TABLE sessions (
+const PROJECT: &[&str] = &[
+    "CREATE TABLE sessions (
     id TEXT PRIMARY KEY, source TEXT, title TEXT NOT NULL, state TEXT NOT NULL, approvals TEXT NOT NULL,
     created TEXT NOT NULL, used TEXT NOT NULL
 ) STRICT;
@@ -31,7 +32,11 @@ CREATE TABLE entries (
     seq INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, session TEXT NOT NULL REFERENCES sessions(id),
     source TEXT, body TEXT NOT NULL, created TEXT NOT NULL
 ) STRICT;
-CREATE INDEX entries_session ON entries(session, seq);"];
+CREATE INDEX entries_session ON entries(session, seq);",
+    "ALTER TABLE sessions ADD COLUMN kind TEXT NOT NULL DEFAULT 'lead';
+ALTER TABLE sessions ADD COLUMN origin TEXT;
+CREATE TABLE drafts (path TEXT PRIMARY KEY, base TEXT, text TEXT NOT NULL, saved TEXT NOT NULL) STRICT;",
+];
 // Times are stored in UTC.
 const NOW: &str = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')";
 
@@ -139,10 +144,12 @@ impl SessionStore for Storage {
     fn sessions(&self, project: &ProjectId) -> Result<Vec<Session>, Failure> {
         let shared = self.project(project)?;
         let db = shared.lock().unwrap();
-        let mut query = db.prepare("SELECT id, source, title, state, approvals FROM sessions ORDER BY used DESC").map_err(failed)?;
-        let rows = query.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get::<_, String>(3)?, r.get::<_, String>(4)?))).map_err(failed)?;
+        let mut query = db.prepare("SELECT id, source, title, state, approvals, kind, origin FROM sessions ORDER BY used DESC").map_err(failed)?;
+        let rows = query
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get::<_, String>(3)?, r.get::<_, String>(4)?, r.get::<_, String>(5)?, r.get(6)?)))
+            .map_err(failed)?;
         rows.map(|row| {
-            let (id, source, title, state, approvals) = row.map_err(failed)?;
+            let (id, source, title, state, approvals, kind, origin) = row.map_err(failed)?;
             Ok(Session {
                 id: SessionId(id),
                 project: project.clone(),
@@ -150,19 +157,26 @@ impl SessionStore for Storage {
                 title,
                 state: serde_json::from_value(state.into()).map_err(failed)?,
                 approvals: serde_json::from_value(approvals.into()).map_err(failed)?,
+                kind: serde_json::from_value(kind.into()).map_err(failed)?,
+                origin,
             })
         })
         .collect()
     }
 
     fn save_session(&self, session: &Session) -> Result<(), Failure> {
-        let words = json!({ "state": session.state, "approvals": session.approvals });
+        let words = json!({ "state": session.state, "approvals": session.approvals, "kind": session.kind });
         let text = format!(
-            "INSERT INTO sessions VALUES (?1, ?2, ?3, ?4, ?5, {NOW}, {NOW}) ON CONFLICT(id) DO UPDATE SET source = ?2, title = ?3, state = ?4, used = {NOW}"
+            "INSERT INTO sessions (id, source, title, state, approvals, kind, origin, created, used) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, {NOW}, {NOW}) ON CONFLICT(id) DO UPDATE SET source = ?2, title = ?3, state = ?4, used = {NOW}"
         );
         let shared = self.project(&session.project)?;
         let db = shared.lock().unwrap();
-        db.execute(&text, params![session.id.0, session.source, session.title, word("state", &words), word("approvals", &words)]).map(drop).map_err(failed)
+        db.execute(
+            &text,
+            params![session.id.0, session.source, session.title, word("state", &words), word("approvals", &words), word("kind", &words), session.origin],
+        )
+        .map(drop)
+        .map_err(failed)
     }
 
     fn entries(&self, session: &Session) -> Result<Vec<Entry>, Failure> {
@@ -194,10 +208,38 @@ impl SessionStore for Storage {
     }
 }
 
+// --- Drafts ---
+
+impl DraftStore for Storage {
+    fn drafts(&self, project: &ProjectId) -> Result<Vec<String>, Failure> {
+        let shared = self.project(project)?;
+        let db = shared.lock().unwrap();
+        let mut query = db.prepare("SELECT path FROM drafts ORDER BY path").map_err(failed)?;
+        query.query_map([], |r| r.get(0)).and_then(Iterator::collect).map_err(failed)
+    }
+
+    fn draft(&self, project: &ProjectId, path: &str) -> Result<Option<Draft>, Failure> {
+        let shared = self.project(project)?;
+        let db = shared.lock().unwrap();
+        db.query_row("SELECT text, base FROM drafts WHERE path = ?1", [path], |r| Ok(Draft { text: r.get(0)?, base: r.get(1)? })).optional().map_err(failed)
+    }
+
+    fn save_draft(&self, project: &ProjectId, path: &str, draft: &Draft) -> Result<(), Failure> {
+        let text = format!("INSERT INTO drafts VALUES (?1, ?2, ?3, {NOW}) ON CONFLICT(path) DO UPDATE SET base = ?2, text = ?3, saved = {NOW}");
+        let shared = self.project(project)?;
+        shared.lock().unwrap().execute(&text, params![path, draft.base, draft.text]).map(drop).map_err(failed)
+    }
+
+    fn drop_draft(&self, project: &ProjectId, path: &str) -> Result<(), Failure> {
+        let shared = self.project(project)?;
+        shared.lock().unwrap().execute("DELETE FROM drafts WHERE path = ?1", [path]).map(drop).map_err(failed)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use domain::{ApprovalMode, Delivery, SessionState};
+    use domain::{ApprovalMode, Delivery, SessionKind, SessionState};
 
     fn session() -> Session {
         Session {
@@ -207,6 +249,8 @@ mod tests {
             title: "Merhaba".into(),
             state: SessionState::AwaitingApproval,
             approvals: ApprovalMode::AskFirst,
+            kind: SessionKind::Question,
+            origin: Some("docs/a.md".into()),
         }
     }
 
@@ -227,6 +271,19 @@ mod tests {
         let read = store.entries(&session()).unwrap();
         assert_eq!(read[0], first);
         assert_eq!(read[1].body, Body::Agent { text: None, finished: true }, "answers stay with the tool");
+    }
+
+    // The first release text is applied alone, the way an existing installation has it.
+    #[test]
+    fn sessions_from_the_first_version_become_lead_sessions() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("projects/p/project.db");
+        let old = open(&path, &PROJECT[..1]).unwrap();
+        old.execute("INSERT INTO sessions VALUES ('s', NULL, 't', 'ready', 'tool_settings', '', '')", []).unwrap();
+        drop(old);
+        let read = Storage::open(folder.path()).unwrap().sessions(&ProjectId("p".into())).unwrap();
+        assert_eq!((read[0].kind, &read[0].origin), (SessionKind::Lead, &None));
+        assert!(path.with_extension("v1.db").exists());
     }
 
     #[test]

@@ -83,12 +83,15 @@ struct Runner {
     scan_due: bool,
 }
 
-/// Starts a new session together with its agent.
-pub(crate) fn begin(tools: Arc<Tools>, folder: String, session: Session) -> Handle {
-    let (handle, runner, orders) = build(tools, folder, session, Vec::new());
+/// Starts a new session together with its agent. A first message leaves as soon as the agent is ready.
+pub(crate) fn begin(tools: Arc<Tools>, folder: String, session: Session, first: Option<String>) -> Result<Handle, Failure> {
+    let (handle, mut runner, orders) = build(tools, folder, session, Vec::new());
+    if let Some(text) = first {
+        runner.queued = Some((runner.write(&text)?, text));
+    }
     runner.open();
     tokio::spawn(runner.run(orders));
-    handle
+    Ok(handle)
 }
 
 /// Brings a stored session back without starting its agent.
@@ -187,14 +190,7 @@ impl Runner {
         if !matches!(self.state(), SessionState::Ready | SessionState::Interrupted) {
             return Err(Failure::safe("session_busy", "the session cannot take a message now"));
         }
-        let entry = Entry { id: EntryId(new_id()), source: None, body: Body::User { text: text.clone(), delivery: Delivery::Pending } };
-        self.tools.store.save_entry(&self.session.borrow(), &entry)?;
-        let id = entry.id.clone();
-        self.line.publish(Change::Entry(entry));
-        if self.session.borrow().title.is_empty() {
-            let title = text.lines().next().unwrap_or_default().chars().take(TITLE).collect();
-            self.session.send_modify(|s| s.title = title);
-        }
+        let id = self.write(&text)?;
         self.advance(SessionState::Working);
         if self.link.is_some() {
             self.deliver(id, text);
@@ -203,6 +199,19 @@ impl Runner {
             self.open();
         }
         Ok(())
+    }
+
+    // Stores a message and names the session after the first one.
+    fn write(&mut self, text: &str) -> Result<EntryId, Failure> {
+        let entry = Entry { id: EntryId(new_id()), source: None, body: Body::User { text: text.into(), delivery: Delivery::Pending } };
+        self.tools.store.save_entry(&self.session.borrow(), &entry)?;
+        let id = entry.id.clone();
+        self.line.publish(Change::Entry(entry));
+        if self.session.borrow().title.is_empty() {
+            let title = text.lines().next().unwrap_or_default().chars().take(TITLE).collect();
+            self.session.send_modify(|s| s.title = title);
+        }
+        Ok(id)
     }
 
     fn deliver(&self, id: EntryId, text: String) {
@@ -280,7 +289,13 @@ impl Runner {
 
     fn open(&self) {
         let session = self.session.borrow();
-        let request = OpenRequest { session: session.id.clone(), folder: self.folder.clone(), source: session.source.clone(), approvals: session.approvals };
+        let request = OpenRequest {
+            session: session.id.clone(),
+            folder: self.folder.clone(),
+            source: session.source.clone(),
+            approvals: session.approvals,
+            kind: session.kind,
+        };
         drop(session);
         let tools = self.tools.clone();
         self.later(async move { Order::Opened(tools.provider.open(request).await) });
@@ -298,6 +313,9 @@ impl Runner {
                     self.save();
                 }
                 if let Some((id, text)) = self.queued.take() {
+                    if self.state() == SessionState::Ready {
+                        self.advance(SessionState::Working);
+                    }
                     self.deliver(id, text);
                 }
             }

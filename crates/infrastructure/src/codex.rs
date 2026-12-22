@@ -16,7 +16,7 @@ use crate::wire::Wire;
 use application::Failure;
 use application::contracts::{AgentEvent, AgentLink, Connection, OpenRequest, PastItem, ProviderAdapter, TaggedProcess, ToolStatus, TurnEnd};
 use async_trait::async_trait;
-use domain::{ApprovalMode, Decision, EntryId, Operation, Progress};
+use domain::{ApprovalMode, Decision, EntryId, Operation, Progress, SessionKind};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -28,6 +28,9 @@ use tokio::time::{Duration, timeout};
 // The first start can load a large configuration.
 const START: Duration = Duration::from_secs(60);
 const SHORT: Duration = Duration::from_secs(20);
+
+const ASIDE: &str = "This is a separate side question about the material in the message. Answer it from that material and \
+your own knowledge. Do not use tools or read files. If more material is needed, say which.";
 
 /// The Codex adapter.
 pub struct Codex {
@@ -67,11 +70,16 @@ impl ProviderAdapter for Codex {
     async fn open(&self, request: OpenRequest) -> Result<Connection, Failure> {
         let (wire, inbox) = self.start(&request.folder, Some(&request.session.0)).await?;
         let mut options = json!({ "cwd": request.folder });
-        // Without the wish of the user the permissions of the tool stay as they are.
-        if request.approvals == ApprovalMode::AskFirst {
+        // Without the wish of the user the permissions of the tool stay as they are. A side
+        // question may change nothing, whatever the user allows the lead agent.
+        let question = request.kind == SessionKind::Question;
+        if question || request.approvals == ApprovalMode::AskFirst {
             options["approvalPolicy"] = "untrusted".into();
-            options["sandbox"] = "workspace-write".into();
+            options["sandbox"] = if question { "read-only" } else { "workspace-write" }.into();
             options["approvalsReviewer"] = "user".into();
+        }
+        if question {
+            options["developerInstructions"] = ASIDE.into();
         }
         let method = match request.source {
             Some(source) => {

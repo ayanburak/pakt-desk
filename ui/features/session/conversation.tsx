@@ -10,11 +10,20 @@ import type { Request } from "../../shared/contract";
 import { text } from "../../shared/text";
 import { Messages } from "./messages";
 import type { Model } from "./model";
+import { Passage, type Quote, withQuote } from "./quote";
 
 type Act = (request: Request) => Promise<boolean>;
 
+type Props = {
+  model: Model;
+  act: Act;
+  /** A chosen passage that travels with the next message. */
+  quote?: Quote | null;
+  onQuoteUsed?: () => void;
+};
+
 /** Shows a session and lets the user talk to it. */
-export function Conversation({ model, act }: { model: Model; act: Act }) {
+export function Conversation({ model, act, quote = null, onQuoteUsed = () => {} }: Props) {
   const { session, state, tools, leftovers } = model;
   const onAnswer = useCallback(
     (entry: string, accept: boolean) => void act({ method: "answer", session, entry, accept }),
@@ -47,7 +56,7 @@ export function Conversation({ model, act }: { model: Model; act: Act }) {
             {text("chat.retry")}
           </button>
         ) : (
-          <Composer key={session} model={model} act={act} />
+          <Composer key={session} model={model} act={act} quote={quote} onQuoteUsed={onQuoteUsed} />
         )}
       </footer>
     </section>
@@ -55,7 +64,7 @@ export function Conversation({ model, act }: { model: Model; act: Act }) {
 }
 
 // The text stays in the field until the core has stored it.
-function Composer({ model: { session, state }, act }: { model: Model; act: Act }) {
+function Composer({ model: { session, state }, act, quote, onQuoteUsed }: Required<Props>) {
   const [draft, setDraft] = useState("");
   const [stopping, setStopping] = useState(false);
   const free = state === "ready" || state === "interrupted";
@@ -63,7 +72,11 @@ function Composer({ model: { session, state }, act }: { model: Model; act: Act }
   if (!busy && stopping) setStopping(false);
 
   const send = async () => {
-    if (free && draft.trim() && (await act({ method: "send", session, text: draft }))) setDraft("");
+    if (!free || !draft.trim()) return;
+    if (await act({ method: "send", session, text: withQuote(quote, draft) })) {
+      setDraft("");
+      onQuoteUsed();
+    }
   };
   const stop = async () => {
     setStopping(true);
@@ -84,6 +97,7 @@ function Composer({ model: { session, state }, act }: { model: Model; act: Act }
         void send();
       }}
     >
+      {quote && <Passage quote={quote} onRemove={onQuoteUsed} />}
       <textarea
         aria-label={text("chat.message")}
         value={draft}

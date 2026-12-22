@@ -9,9 +9,9 @@
 mod server;
 mod translate;
 
-use application::{Sessions, Workspace};
+use application::{Documents, Sessions, Workspace};
 use client::Locations;
-use infrastructure::{Codex, LinuxProcesses, Storage};
+use infrastructure::{Codex, LinuxProcesses, LocalFiles, Storage};
 use std::error::Error;
 use std::fs::{self, DirBuilder, File, OpenOptions, Permissions, TryLockError};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
@@ -25,7 +25,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     // A terminal that closes sends a signal to its group. The core leaves that group first.
     let _ = rustix::process::setsid();
     let places = Locations::from_env()?;
-    for folder in [&places.data, &places.state, &places.runtime] {
+    for folder in [&places.data, &places.state, &places.runtime, &places.aside()] {
         private(folder)?;
     }
     // The lock is held until the process ends, even when it crashes. A second core gives up.
@@ -45,8 +45,10 @@ async fn run(places: Locations) -> Result<(), Box<dyn Error>> {
     let storage = Arc::new(Storage::open(&places.data)?);
     let codex = Codex::new(std::env::var("WORKSPACE_CODEX").unwrap_or_else(|_| "codex".into()), vec!["app-server".into()]);
     let workspace = Arc::new(Workspace::new(storage.clone()));
-    let sessions = Arc::new(Sessions::new(workspace.clone(), storage, Arc::new(codex), Arc::new(LinuxProcesses)));
-    server::serve(&places.socket(), workspace, sessions).await
+    let aside = places.aside().display().to_string();
+    let sessions = Arc::new(Sessions::new(workspace.clone(), storage.clone(), Arc::new(codex), Arc::new(LinuxProcesses), aside));
+    let documents = Documents::new(workspace.clone(), Arc::new(LocalFiles), storage);
+    server::serve(&places.socket(), workspace, sessions, documents).await
 }
 
 // Only the user may look inside, the folders hold conversations and the control socket. The web

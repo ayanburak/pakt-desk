@@ -22,6 +22,7 @@ The published messages are defined in `crates/client/src/contract.rs`, which als
 |---|---|---|---|
 | `ProjectStore` | Workspace | Keep the list of known projects | Workspace |
 | `SessionStore` | Sessions | Keep sessions and conversation steps | Sessions |
+| `DraftStore` | Documents | Keep unsaved text | Documents |
 | `ProviderAdapter` | Providers | Connect one AI tool to a session and read its history | Sessions |
 | `AgentLink` | Providers | Control one open conversation | Sessions |
 | `CapabilityReader` | Providers | Report what an installed tool supports | Sessions, clients |
@@ -30,13 +31,13 @@ The published messages are defined in `crates/client/src/contract.rs`, which als
 | `CheckpointStore` | Sessions | Preserve recoverable task state | Agents |
 | `TaskLease` | Agents | Grant exclusive control of a task | Sessions |
 | `PermissionPolicy` | Permissions | Evaluate a requested operation | Every changing subsystem |
-| `ProjectFiles` | Files | Access permitted project files | Documents, Search, Playground |
+| `ProjectFiles` | Files | List, read, save and watch permitted project files | Documents, Search, Playground |
 | `SearchSource` | Search | Supply searchable records | Record owners |
 | `SettingsReader` | Settings | Resolve an effective preference | Every configurable subsystem |
 | `SecretStore` | Providers | Access application-managed secrets | Providers, GitHub |
 | `PlatformServices` | Composition | Supply operating system operations | Infrastructure |
 
-The walking skeleton implements `ProjectStore`, `SessionStore`, `ProviderAdapter`, `AgentLink` and `ProcessHost`. The others are planned.
+The code implements `ProjectStore`, `SessionStore`, `DraftStore`, `ProjectFiles`, `ProviderAdapter`, `AgentLink` and `ProcessHost`. The others are planned.
 
 ## Events
 

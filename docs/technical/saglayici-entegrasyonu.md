@@ -28,6 +28,7 @@ Run the user's official tools through their supported interfaces. Provider rules
 | 16 | Waiting | Offer agents a tool that returns when a core job ends. | Guessed sleep times hold a turn open longer than needed. | Delegated |
 | 17 | Command tag | Give each agent an environment variable with its session ID and find its commands through it. | Commands inherit the tag and remain traceable after the agent or the core has ended. | Delegated |
 | 18 | Asking first | Offer a per-session option to ask before commands and leave it off. | This applies [security decision 19](../product/guvenlik.md), and tools configured to never ask would otherwise show no approvals. | Delegated |
+| 19 | Side questions | Run each side question as its own session in an empty folder with read-only access, and instruct the tool to use only the supplied text. | Project files and project instructions stay out, as [context decisions 9 and 10](../product/baglam.md) require. | Delegated |
 
 ## Initial adapters
 
@@ -40,6 +41,8 @@ Run the user's official tools through their supported interfaces. Provider rules
 | Antigravity CLI | 1.6.1 | `agy acp` | Text arrives in larger parts |
 
 A command that clears its environment loses the tag. Codex starts its MCP servers this way, which keeps them out of the list. Helper processes of the tool are recognized by the adapter.
+
+Read-only access still lets Codex read files if it ignores the instruction. The application cannot prevent this. Codex also loads the user's own global instructions and MCP servers for a side question.
 
 ## Provider rules reviewed on 2026-12-22
 

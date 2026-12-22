@@ -8,9 +8,10 @@
 
 use crate::Failure;
 use async_trait::async_trait;
-use domain::{ApprovalMode, Decision, Entry, EntryId, Leftover, Operation, Progress, Project, ProjectId, Session, SessionId};
+use domain::{ApprovalMode, Decision, Entry, EntryId, Leftover, Operation, Progress, Project, ProjectId, Session, SessionId, SessionKind};
+use std::path::Path;
 use std::sync::Arc;
-use tokio::sync::mpsc::Receiver;
+use tokio::sync::mpsc::{Receiver, Sender};
 
 // --- Storage ---
 
@@ -35,6 +36,50 @@ pub trait SessionStore: Send + Sync {
     fn save_entry(&self, session: &Session, entry: &Entry) -> Result<(), Failure>;
 }
 
+/// Keeps text the user has not saved yet.
+pub trait DraftStore: Send + Sync {
+    /// Lists the paths that have a draft.
+    fn drafts(&self, project: &ProjectId) -> Result<Vec<String>, Failure>;
+    fn draft(&self, project: &ProjectId, path: &str) -> Result<Option<Draft>, Failure>;
+    fn save_draft(&self, project: &ProjectId, path: &str, draft: &Draft) -> Result<(), Failure>;
+    fn drop_draft(&self, project: &ProjectId, path: &str) -> Result<(), Failure>;
+}
+
+/// Unsaved text and the version of the file it began with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Draft {
+    pub text: String,
+    pub base: Option<String>,
+}
+
+// --- Files ---
+
+/// Accesses the documents of a project. Paths are relative to its folder and cannot leave it.
+pub trait ProjectFiles: Send + Sync {
+    fn documents(&self, root: &Path) -> Result<Vec<String>, Failure>;
+    /// Returns nothing when the file does not exist.
+    fn read(&self, root: &Path, path: &str) -> Result<Option<DiskText>, Failure>;
+    /// Replaces the whole file or nothing and returns the new version.
+    ///
+    /// Fails with document_changed when the file is not the version named by base.
+    fn write(&self, root: &Path, path: &str, text: &str, base: Option<&str>) -> Result<String, Failure>;
+    /// Signals changes to documents and folders until the result is dropped.
+    fn watch(&self, root: &Path, changed: Sender<()>) -> Result<Box<dyn Watch>, Failure>;
+}
+
+/// A running watch.
+pub trait Watch: Send {
+    /// Includes folders that were created since the last call.
+    fn refresh(&mut self);
+}
+
+/// The content of a file. The version changes with every change of the content.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiskText {
+    pub text: String,
+    pub version: String,
+}
+
 // --- AI tool ---
 
 /// Connects one AI tool to a session.
@@ -57,6 +102,7 @@ pub struct OpenRequest {
     pub folder: String,
     pub source: Option<String>,
     pub approvals: ApprovalMode,
+    pub kind: SessionKind,
 }
 
 /// An open conversation.

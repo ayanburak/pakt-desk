@@ -9,13 +9,14 @@
 // attach request it belongs to. Such events wait in early until the view is there.
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { ApprovalMode, ErrorInfo, Request, Session, SessionEvent } from "../../shared/contract";
-import { ask, toError } from "../../shared/core";
+import type { ErrorInfo, Request, Session, SessionEvent } from "../../shared/contract";
+import { ask, type Listen, toError } from "../../shared/core";
 import { apply, begin, type Model } from "./model";
 
 const ACTIVE = ["starting", "working", "awaiting_approval"];
 
-export type Listen = (listener: (events: SessionEvent[]) => void) => () => void;
+/** What a new session needs. */
+export type NewSession = Omit<Extract<Request, { method: "start_session" }>, "method" | "project">;
 
 /** Returns the sessions of a project, their models and the actions on them. */
 export function useSessions(project: string, listen: Listen) {
@@ -54,7 +55,8 @@ export function useSessions(project: string, listen: Listen) {
   );
 
   useEffect(() => {
-    const stop = listen((events) => {
+    const stop = listen((all) => {
+      const events = all.filter((event) => event.about === "session");
       const touched = new Set(events.map((event) => event.session));
       for (const session of touched) {
         const own = events.filter((event) => event.session === session);
@@ -87,9 +89,9 @@ export function useSessions(project: string, listen: Listen) {
   }, []);
 
   const start = useCallback(
-    async (approvals: ApprovalMode) => {
+    async (wanted: NewSession) => {
       try {
-        const { session } = await ask("session", { method: "start_session", project, approvals });
+        const { session } = await ask("session", { method: "start_session", project, ...wanted });
         await attach(session.id);
         await refresh();
         return session.id;

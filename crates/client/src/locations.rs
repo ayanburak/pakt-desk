@@ -39,6 +39,11 @@ impl Locations {
         })
     }
 
+    /// Empty folder in which side questions run.
+    pub fn aside(&self) -> PathBuf {
+        self.state.join("aside")
+    }
+
     pub fn socket(&self) -> PathBuf {
         self.runtime.join("core.sock")
     }

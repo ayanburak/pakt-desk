@@ -7,14 +7,16 @@
 //! description: Use cases of the core, independent of the database, the AI tool and the interface.
 
 pub mod contracts;
+mod documents;
 mod failure;
 mod runner;
 mod sessions;
 mod timeline;
 mod workspace;
 
+pub use documents::{Document, Documents, Opened};
 pub use failure::Failure;
-pub use sessions::Sessions;
+pub use sessions::{NewSession, Sessions};
 pub use timeline::{Attached, Change, Cursor, Event, View};
 pub use workspace::Workspace;
 

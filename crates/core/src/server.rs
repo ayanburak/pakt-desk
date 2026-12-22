@@ -4,7 +4,8 @@
 //! description: Accepts clients on the local socket and leaves when neither a client nor a task needs the core.
 
 use crate::translate::{self, out};
-use application::{Failure, Sessions, Workspace};
+use application::contracts::Draft;
+use application::{Documents, Failure, NewSession, Sessions, Workspace};
 use client::{CONTRACT, Call, Frame, Reply, Request, Response};
 use domain::{Decision, EntryId, ProjectId, SessionId};
 use std::collections::HashMap;
@@ -19,26 +20,28 @@ use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::Notify;
 use tokio::sync::mpsc::{Sender, channel};
 use tokio::task::JoinHandle;
-use tokio::time::{Instant, interval};
+use tokio::time::{Instant, interval, sleep};
 
 const QUEUE: usize = 1024;
 // A window that reloads or restarts finds the same core again.
 const GRACE: Duration = Duration::from_secs(5);
+const QUIET: Duration = Duration::from_millis(100);
 const CHECK: Duration = Duration::from_secs(1);
 
 struct Shared {
     workspace: Arc<Workspace>,
     sessions: Arc<Sessions>,
+    documents: Arc<Documents>,
     clients: AtomicUsize,
     left: Notify,
 }
 
 /// Serves clients until the core is no longer needed.
-pub async fn serve(path: &Path, workspace: Arc<Workspace>, sessions: Arc<Sessions>) -> Result<(), Box<dyn Error>> {
+pub async fn serve(path: &Path, workspace: Arc<Workspace>, sessions: Arc<Sessions>, documents: Documents) -> Result<(), Box<dyn Error>> {
     // The lock proves that no other core lives, so the file is a remainder of a crash.
     let _ = std::fs::remove_file(path);
     let door = UnixListener::bind(path)?;
-    let shared = Arc::new(Shared { workspace, sessions, clients: AtomicUsize::new(0), left: Notify::new() });
+    let shared = Arc::new(Shared { workspace, sessions, documents: Arc::new(documents), clients: AtomicUsize::new(0), left: Notify::new() });
     let user = rustix::process::getuid().as_raw();
     let (mut term, mut int) = (signal(SignalKind::terminate())?, signal(SignalKind::interrupt())?);
     let (mut clock, mut alone_since) = (interval(CHECK), Some(Instant::now()));
@@ -103,6 +106,7 @@ async fn talk(stream: UnixStream, shared: &Shared) {
         }
     });
     let mut watched = HashMap::new();
+    let mut folders: HashMap<String, JoinHandle<()>> = HashMap::new();
     let mut greeted = false;
     let mut lines = BufReader::new(input).lines();
     while let Ok(Some(line)) = lines.next_line().await {
@@ -142,6 +146,20 @@ async fn talk(stream: UnixStream, shared: &Shared) {
                 watched.remove(&session).inspect(JoinHandle::abort);
                 Ok(Response::Done)
             }
+            Request::WatchDocuments { project } => match watch(&project, shared, tx.clone()).await {
+                Ok(task) => {
+                    folders.insert(project, task).inspect(JoinHandle::abort);
+                    Ok(Response::Done)
+                }
+                Err(failure) => Err(failure),
+            },
+            Request::CloseProject { project } => {
+                let answer = handle(Request::CloseProject { project: project.clone() }, shared).await;
+                if answer.is_ok() {
+                    folders.remove(&project).inspect(JoinHandle::abort);
+                }
+                answer
+            }
             other => handle(other, shared).await,
         };
         let reply = answer.map_or_else(|f| Reply::Error(out(f)), Reply::Ok);
@@ -149,9 +167,31 @@ async fn talk(stream: UnixStream, shared: &Shared) {
             break;
         }
     }
-    watched.values().for_each(JoinHandle::abort);
+    watched.values().chain(folders.values()).for_each(JoinHandle::abort);
     drop(tx);
     let _ = writer.await;
+}
+
+// Dropping the task ends the watch. Several changes in a short time become one event.
+async fn watch(project: &str, shared: &Shared, tx: Sender<Frame>) -> Result<JoinHandle<()>, Failure> {
+    let (changed, mut changes) = channel(1);
+    let mut watch = shared.documents.watch(&ProjectId(project.into()), changed).await?;
+    let project = project.to_owned();
+    Ok(tokio::spawn(async move {
+        while changes.recv().await.is_some() {
+            sleep(QUIET).await;
+            let _ = changes.try_recv();
+            let refreshed = tokio::task::spawn_blocking(move || {
+                watch.refresh();
+                watch
+            });
+            let Ok(same) = refreshed.await else { return };
+            watch = same;
+            if tx.send(Frame::Event { event: client::Event::Documents { project: project.clone() } }).await.is_err() {
+                return;
+            }
+        }
+    }))
 }
 
 // Only the kind is logged, a request can hold a private message.
@@ -165,6 +205,8 @@ fn kind(request: &Request) -> &'static str {
         Request::Answer { .. } => "answer",
         Request::Stop { .. } => "stop",
         Request::Terminate { .. } => "terminate",
+        Request::OpenDocument { .. } => "open_document",
+        Request::SaveDocument { .. } => "save_document",
         _ => "other",
     }
 }
@@ -172,12 +214,12 @@ fn kind(request: &Request) -> &'static str {
 // The timeline ends the receiver of a client that reads too slowly.
 async fn forward(session: SessionId, mut events: tokio::sync::mpsc::Receiver<application::Event>, tx: Sender<Frame>) {
     while let Some(event) = events.recv().await {
-        if tx.send(Frame::Event { event: out(event) }).await.is_err() {
+        if tx.send(Frame::Event { event: client::Event::Session(out(event)) }).await.is_err() {
             return;
         }
     }
     let event = client::SessionEvent { session: session.0, seq: 0, change: client::Change::Lost };
-    let _ = tx.send(Frame::Event { event }).await;
+    let _ = tx.send(Frame::Event { event: client::Event::Session(event) }).await;
 }
 
 async fn handle(request: Request, shared: &Shared) -> Result<Response, Failure> {
@@ -197,9 +239,19 @@ async fn handle(request: Request, shared: &Shared) -> Result<Response, Failure> 
             Ok(Response::Done)
         }
         Request::ListSessions { project } => Ok(Response::Sessions { sessions: sessions.list(&ProjectId(project))?.into_iter().map(out).collect() }),
-        Request::StartSession { project, approvals } => {
-            sessions.start(&ProjectId(project), translate::approvals(approvals)).map(|s| Response::Session { session: out(s) })
+        Request::StartSession { project, approvals, kind, origin, first } => {
+            let new = NewSession { approvals: translate::approvals(approvals), kind: translate::kind(kind), origin, first };
+            sessions.start(&ProjectId(project), new).map(|s| Response::Session { session: out(s) })
         }
+        Request::ListDocuments { project } => {
+            Ok(Response::Documents { documents: shared.documents.list(&ProjectId(project)).await?.into_iter().map(out).collect() })
+        }
+        Request::OpenDocument { project, path } => shared.documents.open(&ProjectId(project), path).await.map(out),
+        Request::SaveDocument { project, path, text, base } => {
+            shared.documents.save(&ProjectId(project), path, text, base).await.map(|version| Response::Saved { version })
+        }
+        Request::SaveDraft { project, path, text, base } => shared.documents.save_draft(&ProjectId(project), path, Draft { text, base }).await.map(done),
+        Request::DropDraft { project, path } => shared.documents.drop_draft(&ProjectId(project), path).await.map(done),
         Request::Send { session, text } => sessions.send(&SessionId(session), text).await.map(done),
         Request::Answer { session, entry, accept } => {
             let decision = if accept { Decision::Accepted } else { Decision::Declined };
@@ -209,6 +261,6 @@ async fn handle(request: Request, shared: &Shared) -> Result<Response, Failure> 
         Request::Terminate { session } => sessions.terminate(&SessionId(session)).await.map(done),
         Request::Retry { session } => sessions.retry(&SessionId(session)).await.map(done),
         Request::End { session } => sessions.end(&SessionId(session)).await.map(done),
-        Request::Hello { .. } | Request::Attach { .. } | Request::Detach { .. } => unreachable!("handled by the caller"),
+        Request::Hello { .. } | Request::Attach { .. } | Request::Detach { .. } | Request::WatchDocuments { .. } => unreachable!("handled by the caller"),
     }
 }

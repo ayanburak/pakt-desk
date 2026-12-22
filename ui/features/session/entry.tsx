@@ -5,11 +5,9 @@
  * description: One step of the conversation, drawn according to its kind.
  */
 
-// TODO: Answers are shown as plain text. Markdown arrives with the document view, both will use
-// the same renderer.
-
 import { memo } from "react";
 import type { Decision, Entry, Operation } from "../../shared/contract";
+import { Markdown } from "../../shared/markdown";
 import { Problem } from "../../shared/problem";
 import { text } from "../../shared/text";
 
@@ -22,12 +20,16 @@ export const Step = memo(function Step({ entry, onAnswer }: { entry: Entry; onAn
     case "user":
       return (
         <div className="mine">
-          <p>{body.text}</p>
+          <Markdown text={body.text} />
           {body.delivery !== "delivered" && <small>{text(`delivery.${body.delivery}`)}</small>}
         </div>
       );
     case "agent":
-      return <div className="theirs">{body.text === null ? <em>{text("chat.missing")}</em> : <p>{body.text}</p>}</div>;
+      return (
+        <div className="theirs">
+          {body.text === null ? <em>{text("chat.missing")}</em> : <Markdown text={body.text} />}
+        </div>
+      );
     case "command":
       return (
         <div className={`step ${body.progress}`}>

@@ -19,6 +19,10 @@ const LIMIT: Duration = Duration::from_secs(20);
 
 // --- Setup ---
 
+fn start(project: impl Into<String>, approvals: ApprovalMode) -> Request {
+    Request::StartSession { project: project.into(), approvals, kind: SessionKind::Lead, origin: None, first: None }
+}
+
 struct Home {
     folder: TempDir,
     core: Option<Child>,
@@ -89,7 +93,7 @@ impl Home {
 // A client that applies events the way the interface does.
 struct Window {
     link: Connection,
-    events: Receiver<SessionEvent>,
+    events: Receiver<Event>,
     seen: Vec<Entry>,
     state: SessionState,
     leftovers: Vec<Leftover>,
@@ -102,7 +106,7 @@ impl Window {
     }
 
     async fn begin(&mut self, project: &str, approvals: ApprovalMode) -> String {
-        let Response::Session { session } = self.ask(Request::StartSession { project: project.into(), approvals }).await else { panic!() };
+        let Response::Session { session } = self.ask(start(project, approvals)).await else { panic!() };
         self.attach(project, &session.id, None).await;
         self.until("a ready session", |w| w.state == SessionState::Ready).await;
         session.id
@@ -146,7 +150,9 @@ impl Window {
         let wait = async {
             while !done(self) {
                 let event = self.events.recv().await.expect("the core closed the connection");
-                self.apply(event);
+                if let Event::Session(event) = event {
+                    self.apply(event);
+                }
             }
         };
         if timeout(LIMIT, wait).await.is_err() {
@@ -156,6 +162,16 @@ impl Window {
 
     async fn say(&mut self, session: &str, text: &str) {
         self.ask(Request::Send { session: session.into(), text: text.into() }).await;
+    }
+
+    async fn open(&self, project: &str, path: &str) -> (Option<DiskText>, Option<Draft>) {
+        let Response::Document { disk, draft } = self.ask(Request::OpenDocument { project: project.into(), path: path.into() }).await else { panic!() };
+        (disk, draft)
+    }
+
+    async fn documents(&self, project: &str) -> Vec<Document> {
+        let Response::Documents { documents } = self.ask(Request::ListDocuments { project: project.into() }).await else { panic!() };
+        documents
     }
 
     fn answers(&self) -> Vec<&str> {
@@ -199,7 +215,7 @@ async fn an_agent_starts_only_in_a_trusted_project() {
     let mut window = home.window().await;
     let Response::Project { project, trusted } = window.ask(Request::OpenProject { path: home.project().display().to_string() }).await else { panic!() };
     assert!(!trusted);
-    let start = Request::StartSession { project: project.id.clone(), approvals: ApprovalMode::ToolSettings };
+    let start = start(project.id.clone(), ApprovalMode::ToolSettings);
     assert_eq!(window.link.request(start).await.unwrap_err().code, "project_not_trusted");
     window.ask(Request::TrustProject { project: project.id.clone() }).await;
     let session = window.begin(&project.id, ApprovalMode::ToolSettings).await;
@@ -389,4 +405,77 @@ async fn an_unused_core_leaves_and_only_one_runs() {
     assert!(!home.places().socket().exists());
     assert_eq!(std::fs::metadata(home.places().data).unwrap().permissions().mode() & 0o777, 0o700);
     assert!(!home.places().data.join("application.db-wal").exists(), "the database is closed properly");
+}
+
+// --- Documents ---
+
+#[tokio::test]
+async fn unsaved_text_survives_a_killed_core() {
+    let mut home = Home::new();
+    std::fs::write(home.project().join("plan.md"), "# Plan\n").unwrap();
+    home.start();
+    let window = home.window().await;
+    let project = home.open(&window).await;
+    let version = window.open(&project, "plan.md").await.0.unwrap().version;
+    let draft = Draft { text: "# Plan\n\nYarım cümle".into(), base: Some(version.clone()) };
+    let Draft { text, base } = draft.clone();
+    window.ask(Request::SaveDraft { project: project.clone(), path: "plan.md".into(), text, base }).await;
+    home.kill();
+    assert_eq!(std::fs::read_to_string(home.project().join("plan.md")).unwrap(), "# Plan\n", "a draft never touches the file");
+    home.start();
+    let window = home.window().await;
+    let project = home.open(&window).await;
+    assert_eq!(window.documents(&project).await, [Document { path: "plan.md".into(), draft: true }]);
+    assert_eq!(window.open(&project, "plan.md").await.1, Some(draft.clone()));
+    let save = Request::SaveDocument { project: project.clone(), path: "plan.md".into(), text: draft.text.clone(), base: Some(version) };
+    window.ask(save.clone()).await;
+    assert_eq!(std::fs::read_to_string(home.project().join("plan.md")).unwrap(), draft.text);
+    assert_eq!(window.open(&project, "plan.md").await.1, None);
+    assert_eq!(window.link.request(save).await.unwrap_err().code, "document_changed", "the old version cannot save twice");
+}
+
+#[tokio::test]
+async fn a_change_by_the_agent_reaches_the_window() {
+    let mut home = Home::new();
+    std::fs::write(home.project().join("plan.md"), "one").unwrap();
+    home.start();
+    let mut window = home.window().await;
+    let project = home.open(&window).await;
+    window.ask(Request::WatchDocuments { project: project.clone() }).await;
+    let session = window.begin(&project, ApprovalMode::ToolSettings).await;
+    window.say(&session, "run printf two > plan.md && mkdir -p notes && printf new > notes/a.md").await;
+    let news = async { while !matches!(window.events.recv().await, Some(Event::Documents { .. })) {} };
+    timeout(LIMIT, news).await.expect("no event for the changed file");
+    let seen = async {
+        while window.documents(&project).await.len() < 2 {
+            sleep(Duration::from_millis(50)).await;
+        }
+    };
+    timeout(LIMIT, seen).await.unwrap();
+    assert_eq!(window.open(&project, "plan.md").await.0.unwrap().text, "two");
+}
+
+#[tokio::test]
+async fn a_side_question_stays_out_of_the_lead_conversation() {
+    let mut home = Home::new();
+    home.start();
+    let mut window = home.window().await;
+    let project = home.open(&window).await;
+    let lead = window.begin(&project, ApprovalMode::ToolSettings).await;
+    let mut aside = home.window().await;
+    let request = Request::StartSession {
+        project: project.clone(),
+        approvals: ApprovalMode::ToolSettings,
+        kind: SessionKind::Question,
+        origin: Some("plan.md".into()),
+        first: Some("folder".into()),
+    };
+    let Response::Session { session } = aside.ask(request).await else { panic!() };
+    assert_eq!((session.kind, session.origin.as_deref(), session.title.as_str()), (SessionKind::Question, Some("plan.md"), "folder"));
+    aside.attach(&project, &session.id, None).await;
+    aside.until("the answer", |w| w.state == SessionState::Ready && !w.answers().is_empty()).await;
+    let answer = aside.answers()[0].to_owned();
+    assert_eq!(answer, format!("{} untrusted read-only", home.places().aside().display()));
+    window.attach(&project, &lead, None).await;
+    assert!(window.seen.is_empty());
 }

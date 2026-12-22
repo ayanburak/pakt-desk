@@ -2,7 +2,7 @@
 
 An AI workspace for documents and projects. It has no name yet, so the folders and the package use the placeholder `workspace-dev`.
 
-The current state is a walking skeleton. A folder can be opened and trusted, Codex can be given a message, its commands can be approved or declined, and its work continues when the window closes. Documents, tabs and further AI tools follow in later milestones. The plan is in the [roadmap](docs/production/yol-haritasi.md) and the design in the [documentation](docs/README.md).
+The application is at an early stage. A folder can be opened and trusted, its Markdown documents can be read and edited, and Codex can work on them in a conversation beside the text. Selected text can be sent to that conversation or to a side question it never sees. Work continues when the window closes. Tabs, code files and further AI tools follow in later milestones. The plan is in the [roadmap](docs/production/yol-haritasi.md) and the design in the [documentation](docs/README.md).
 
 ## Requirements
 
@@ -37,7 +37,7 @@ python3 tools/check.py
 
 ## Stored data
 
-Conversations and the files of the web engine are kept below `~/.local/share/workspace-dev` and logs below `~/.local/state/workspace-dev`. The answers themselves stay in the history of Codex. Deleting these folders removes everything the application has stored.
+Conversations and the files of the web engine are kept below `~/.local/share/workspace-dev` and logs below `~/.local/state/workspace-dev`. The answers themselves stay in the history of Codex. Unsaved text is kept there as well until it is saved. Deleting these folders removes everything the application has stored.
 
 ## License
 

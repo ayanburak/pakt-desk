@@ -34,7 +34,36 @@ pub fn approvals(from: c::ApprovalMode) -> domain::ApprovalMode {
     }
 }
 
+pub fn kind(from: c::SessionKind) -> domain::SessionKind {
+    match from {
+        c::SessionKind::Lead => domain::SessionKind::Lead,
+        c::SessionKind::Question => domain::SessionKind::Question,
+    }
+}
+
 // --- To the client ---
+
+impl Out<c::SessionKind> for domain::SessionKind {
+    fn out(self) -> c::SessionKind {
+        match self {
+            Self::Lead => c::SessionKind::Lead,
+            Self::Question => c::SessionKind::Question,
+        }
+    }
+}
+
+impl Out<c::Document> for application::Document {
+    fn out(self) -> c::Document {
+        c::Document { path: self.path, draft: self.draft }
+    }
+}
+
+impl Out<c::Response> for application::Opened {
+    fn out(self) -> c::Response {
+        let disk = self.disk.map(|d| c::DiskText { text: d.text, version: d.version });
+        c::Response::Document { disk, draft: self.draft.map(|d| c::Draft { text: d.text, base: d.base }) }
+    }
+}
 
 impl Out<c::ErrorInfo> for application::Failure {
     fn out(self) -> c::ErrorInfo {
@@ -56,7 +85,7 @@ impl Out<c::Project> for domain::Project {
 
 impl Out<c::Session> for domain::Session {
     fn out(self) -> c::Session {
-        c::Session { id: self.id.0, title: self.title, state: self.state.out() }
+        c::Session { id: self.id.0, title: self.title, state: self.state.out(), kind: self.kind.out(), origin: self.origin }
     }
 }
 

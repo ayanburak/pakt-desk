@@ -10,7 +10,7 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use client::{Connection, ErrorInfo, Locations, Request, Response, SessionEvent, start_and_connect};
+use client::{Connection, ErrorInfo, Event, Locations, Request, Response, start_and_connect};
 use serde::Serialize;
 use std::sync::Arc;
 use tauri::State;
@@ -28,7 +28,7 @@ struct Core(Mutex<Option<Arc<Connection>>>);
 #[serde(tag = "type", rename_all = "snake_case")]
 enum Signal {
     Events {
-        events: Vec<SessionEvent>,
+        events: Vec<Event>,
     },
     /// The core is gone, the page has to connect again.
     Disconnected,
@@ -79,6 +79,7 @@ fn start_folder() -> Option<String> {
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
         .manage(Core::default())
         .invoke_handler(tauri::generate_handler![connect, request, start_folder])
         .run(tauri::generate_context!())

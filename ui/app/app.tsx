@@ -6,13 +6,12 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { OpenProject } from "../features/session/project";
-import type { Listen } from "../features/session/sessions";
 import { Start, Trust } from "../features/start/start";
-import type { ErrorInfo, Project, SessionEvent } from "../shared/contract";
-import { ask, chooseFolder, connect, startFolder, toError } from "../shared/core";
+import type { ErrorInfo, Event, Project } from "../shared/contract";
+import { ask, chooseFolder, connect, type Listen, startFolder, toError } from "../shared/core";
 import { Problem } from "../shared/problem";
 import { text } from "../shared/text";
+import { Workspace } from "./workspace";
 
 type Place =
   | { at: "connecting" }
@@ -25,7 +24,7 @@ type Place =
 export function App() {
   const [place, setPlace] = useState<Place>({ at: "connecting" });
   const [error, setError] = useState<ErrorInfo | null>(null);
-  const listeners = useRef(new Set<(events: SessionEvent[]) => void>());
+  const listeners = useRef(new Set<(events: Event[]) => void>());
   // The folder to return to after a lost connection, at first the one from the command line.
   const folder = useRef<string | null>(null);
 
@@ -112,12 +111,7 @@ export function App() {
         />
       )}
       {place.at === "open" && (
-        <OpenProject
-          key={place.project.id}
-          project={place.project}
-          listen={listen}
-          onClose={() => guard(showStart())}
-        />
+        <Workspace key={place.project.id} project={place.project} listen={listen} onClose={() => guard(showStart())} />
       )}
     </>
   );

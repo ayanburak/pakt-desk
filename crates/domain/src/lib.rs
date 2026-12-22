@@ -14,7 +14,7 @@ mod session;
 
 pub use entry::{Approval, Body, Decision, Delivery, Entry, Operation, Progress};
 pub use ids::{EntryId, ProjectId, SessionId};
-pub use session::{ApprovalMode, InvalidTransition, Session, SessionState};
+pub use session::{ApprovalMode, InvalidTransition, Session, SessionKind, SessionState};
 
 /// A folder the user works in.
 #[derive(Debug, Clone, PartialEq, Eq)]

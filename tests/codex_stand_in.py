@@ -5,7 +5,8 @@ importable: no
 
 Set WORKSPACE_CODEX to its path and the core uses it in place of Codex. The first word of a
 message chooses what happens. stream sends an answer in parts, run starts a shell command, quota
-fails as an exhausted account, die ends the tool, silent never answers and anything else is echoed.
+fails as an exhausted account, folder names
+its working folder and its permissions, die ends the tool, silent never answers and anything else is echoed.
 
 description: Plays the Codex app server without an account, a model or a network.
 """
@@ -81,6 +82,8 @@ def turn(thread, policy, tid, text):
     tell("turn/started", threadId=thread, turn={"id": tid})
     if kind == "stream":
         say((f"part {n} " for n in range(int(rest))), 0.02)
+    elif kind == "folder":
+        say([f"{os.getcwd()} {policy[0]} {policy[1]}"])
     elif kind == "die":
         print("the stand-in was told to die", file=sys.stderr, flush=True)
         os._exit(3)
@@ -90,7 +93,7 @@ def turn(thread, policy, tid, text):
         say(["Running it."])
         item = {"type": "commandExecution", "id": "exec-" + uuid.uuid4().hex, "command": rest, "status": "inProgress"}
         tell("item/started", item=item, **base)
-        if policy == "untrusted":
+        if policy[0] == "untrusted":
             asked = "ask-" + item["id"]
             answers[asked] = [threading.Event(), None]
             send(id=asked, method="item/commandExecution/requestApproval", params={**base, "itemId": item["id"], "command": rest, "cwd": os.getcwd()})
@@ -130,7 +133,7 @@ def main():
             send(id=rid, result={"userAgent": "stand-in"})
         elif method in ("thread/start", "thread/resume"):
             thread = data.get("threadId") or str(uuid.uuid4())
-            policies[thread] = data.get("approvalPolicy")
+            policies[thread] = (data.get("approvalPolicy"), data.get("sandbox"))
             if method == "thread/start":
                 save(thread, [])
             load(thread)

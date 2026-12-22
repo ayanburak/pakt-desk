@@ -5,7 +5,7 @@
 //!
 //! description: The client side of the local socket.
 
-use crate::{CONTRACT, Call, ErrorInfo, Frame, Locations, Reply, Request, Response, SessionEvent};
+use crate::{CONTRACT, Call, ErrorInfo, Event, Frame, Locations, Reply, Request, Response};
 use std::collections::HashMap;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -33,7 +33,7 @@ pub struct Connection {
 }
 
 /// Connects to a running core. The receiver ends when the connection is lost.
-pub async fn connect(places: &Locations) -> Result<(Connection, Receiver<SessionEvent>), ErrorInfo> {
+pub async fn connect(places: &Locations) -> Result<(Connection, Receiver<Event>), ErrorInfo> {
     let (input, output) = UnixStream::connect(places.socket()).await.map_err(|e| lost(e.to_string()))?.into_split();
     let waiting: Waiting = Arc::new(Mutex::new(Some(HashMap::new())));
     let (tx, events) = channel(QUEUE);
@@ -64,7 +64,7 @@ pub async fn connect(places: &Locations) -> Result<(Connection, Receiver<Session
 }
 
 /// Connects to the core and starts the given program first when none is running.
-pub async fn start_and_connect(places: &Locations, program: &Path) -> Result<(Connection, Receiver<SessionEvent>), ErrorInfo> {
+pub async fn start_and_connect(places: &Locations, program: &Path) -> Result<(Connection, Receiver<Event>), ErrorInfo> {
     match connect(places).await {
         Err(error) if error.code == "core_unavailable" => {}
         done => return done,

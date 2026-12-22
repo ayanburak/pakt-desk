@@ -7,7 +7,7 @@ use crate::contracts::{ProcessHost, ProviderAdapter, SessionStore};
 use crate::runner::{self, Handle, Order, Tools};
 use crate::timeline::{Attached, Cursor};
 use crate::{Failure, Workspace, new_id};
-use domain::{ApprovalMode, Decision, EntryId, ProjectId, Session, SessionId, SessionState};
+use domain::{ApprovalMode, Decision, EntryId, ProjectId, Session, SessionId, SessionKind, SessionState};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use tokio::sync::oneshot;
@@ -17,11 +17,27 @@ pub struct Sessions {
     workspace: Arc<Workspace>,
     tools: Arc<Tools>,
     running: Mutex<HashMap<SessionId, Handle>>,
+    // Side questions run in this empty folder, so no project file or instruction reaches them.
+    aside: String,
+}
+
+/// What a client wants to start.
+pub struct NewSession {
+    pub approvals: ApprovalMode,
+    pub kind: SessionKind,
+    pub origin: Option<String>,
+    pub first: Option<String>,
 }
 
 impl Sessions {
-    pub fn new(workspace: Arc<Workspace>, store: Arc<dyn SessionStore>, provider: Arc<dyn ProviderAdapter>, processes: Arc<dyn ProcessHost>) -> Self {
-        Sessions { workspace, tools: Arc::new(Tools { store, provider, processes }), running: Mutex::default() }
+    pub fn new(
+        workspace: Arc<Workspace>,
+        store: Arc<dyn SessionStore>,
+        provider: Arc<dyn ProviderAdapter>,
+        processes: Arc<dyn ProcessHost>,
+        aside: String,
+    ) -> Self {
+        Sessions { workspace, tools: Arc::new(Tools { store, provider, processes }), running: Mutex::default(), aside }
     }
 
     /// Lists the sessions of an open project, the most recently used first.
@@ -39,11 +55,21 @@ impl Sessions {
     }
 
     /// Creates a session and starts its agent. The project must be trusted.
-    pub fn start(&self, project: &ProjectId, approvals: ApprovalMode) -> Result<Session, Failure> {
+    pub fn start(&self, project: &ProjectId, new: NewSession) -> Result<Session, Failure> {
         let project = self.workspace.trusted(project)?;
-        let session = Session { id: SessionId(new_id()), project: project.id, source: None, title: String::new(), state: SessionState::Starting, approvals };
+        let session = Session {
+            id: SessionId(new_id()),
+            project: project.id,
+            source: None,
+            title: String::new(),
+            state: SessionState::Starting,
+            approvals: new.approvals,
+            kind: new.kind,
+            origin: new.origin,
+        };
         self.tools.store.save_session(&session)?;
-        let handle = runner::begin(self.tools.clone(), project.path, session.clone());
+        let handle = runner::begin(self.tools.clone(), self.folder(&session, project.path), session, new.first)?;
+        let session = handle.session.borrow().clone();
         self.running.lock().unwrap().insert(session.id.clone(), handle);
         Ok(session)
     }
@@ -57,7 +83,7 @@ impl Sessions {
             let mut running = self.running.lock().unwrap();
             if !running.contains_key(id) {
                 let stored = self.tools.store.sessions(&project.id)?.into_iter().find(|s| s.id == *id).ok_or_else(unknown)?;
-                running.insert(id.clone(), runner::restore(self.tools.clone(), project.path, stored)?);
+                running.insert(id.clone(), runner::restore(self.tools.clone(), self.folder(&stored, project.path), stored)?);
             }
         }
         self.order(id, |reply| Order::Attach(after, reply)).await
@@ -103,6 +129,10 @@ impl Sessions {
             let _ = handle.orders.try_send(Order::Rest);
         }
         busy
+    }
+
+    fn folder(&self, session: &Session, project: String) -> String {
+        if session.kind == SessionKind::Question { self.aside.clone() } else { project }
     }
 
     // The lock is released before waiting, a slow session never blocks the others.

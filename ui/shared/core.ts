@@ -7,18 +7,19 @@
 
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
-import type { ErrorInfo, Request, Response, SessionEvent } from "./contract";
+import { openUrl } from "@tauri-apps/plugin-opener";
+import type { ErrorInfo, Event, Request, Response } from "./contract";
 
-type Signal = { type: "events"; events: SessionEvent[] } | { type: "disconnected" };
+type Signal = { type: "events"; events: Event[] } | { type: "disconnected" };
 type Answer<T extends Response["type"]> = Extract<Response, { type: T }>;
 
 /**
  * Connects to the core and starts it when needed.
  *
- * @param onEvents - Receives session events in order.
+ * @param onEvents - Receives events in order.
  * @param onLost - Runs once when the connection ends.
  */
-export function connect(onEvents: (events: SessionEvent[]) => void, onLost: () => void): Promise<void> {
+export function connect(onEvents: (events: Event[]) => void, onLost: () => void): Promise<void> {
   const signals = new Channel<Signal>();
   signals.onmessage = (signal) => (signal.type === "events" ? onEvents(signal.events) : onLost());
   return invoke("connect", { signals });
@@ -41,11 +42,17 @@ export async function ask<T extends Response["type"]>(expected: T, request: Requ
   return response as Answer<T>;
 }
 
+/** Calls a function for every group of events until the returned function runs. */
+export type Listen = (listener: (events: Event[]) => void) => () => void;
+
 /** Returns the folder the application was started with. */
 export const startFolder = () => invoke<string | null>("start_folder");
 
 /** Lets the user choose a folder, returns null when they close the dialog. */
 export const chooseFolder = () => open({ directory: true });
+
+/** Opens an address in the browser of the user. */
+export const openAddress = (address: string) => openUrl(address);
 
 /** Gives every thrown value the form of a core error. */
 export function toError(value: unknown): ErrorInfo {

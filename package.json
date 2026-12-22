@@ -15,10 +15,19 @@
     "package": "cargo build --release -p core-service && tauri build"
   },
   "dependencies": {
+    "@codemirror/commands": "6.11.2",
+    "@codemirror/lang-markdown": "6.5.3",
+    "@codemirror/language": "6.13.1",
+    "@codemirror/merge": "6.13.0",
+    "@codemirror/state": "6.7.6",
+    "@codemirror/view": "6.44.3",
     "@fontsource-variable/schibsted-grotesk": "5.3.1",
     "@fontsource/ibm-plex-mono": "5.3.2",
+    "@lezer/common": "1.5.7",
+    "@lezer/markdown": "1.8.3",
     "@tauri-apps/api": "2.13.0",
     "@tauri-apps/plugin-dialog": "2.9.0",
+    "@tauri-apps/plugin-opener": "2.7.3",
     "react": "19.3.1",
     "react-dom": "19.3.1"
   },

@@ -17,8 +17,13 @@ Status — **Draft**
 | 9 | Integrity | Use transactions for related changes and check a database that closed unexpectedly. | Partial records can break session recovery. | Delegated |
 | 10 | Export | Export records as documented JSON alongside original files. | Other tools can read exported data. | Delegated |
 | 11 | Conversation steps | Store messages, commands, approvals and their outcomes, and read answers and command output from the provider history. | This applies [chat decision 21](../product/sohbet.md) without a second copy of the conversation. | Delegated |
+| 12 | Saving documents | Write a new file beside the old one and swap the names, after comparing the file with the version the edit began with. | This applies [quality decision 10](../product/gereksinimler.md) and never overwrites a change made by an agent. | Delegated |
+| 13 | Unsaved text | Store unsaved text in the project database one second after an edit, never in the project folder. | This applies [quality decision 9](../product/gereksinimler.md) without adding files to the project. | Delegated |
+| 14 | Line endings | Keep the line endings of a file, including mixed ones. | A small edit must not change every other line. | Delegated |
 
 Codex keeps no output for an interrupted command, so that output is gone after a core restart.
+
+A save keeps the access rights of the file. Extended attributes and hard links are lost. Another program can still write in the few microseconds between the last comparison and the swap.
 
 ## Ownership
 

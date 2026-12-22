@@ -1,12 +1,12 @@
 import { act, cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import type { Change, Entry, Request, Response, SessionEvent, SessionState } from "../shared/contract";
+import type { Change, Document, Entry, Event, Request, Response, SessionState } from "../shared/contract";
 import { text } from "../shared/text";
 
 // A core in a few lines. The real one is covered by tests/flow.rs.
 const core = vi.hoisted(() => ({
-  send: (_: SessionEvent[]) => {},
+  send: (_: Event[]) => {},
   lose: () => {},
   requests: [] as Request[],
   answer: (_: Request): Response | undefined => undefined,
@@ -31,22 +31,28 @@ let state: SessionState;
 let entries: Entry[];
 let trusted: boolean;
 let seq: number;
+let documents: Document[];
 
-const tell = (change: Change) => act(async () => core.send([{ session: "s", seq: ++seq, change }]));
+const tell = (change: Change) => act(async () => core.send([{ about: "session", session: "s", seq: ++seq, change }]));
 const click = (name: Parameters<typeof text>[0]) => userEvent.click(screen.getByRole("button", { name: text(name) }));
 
 beforeEach(() => {
   [state, entries, trusted, seq] = ["ready", [], false, 0];
   core.requests = [];
+  documents = [];
   core.answer = (request) => {
     if (request.method === "recent_projects") return { type: "projects", projects: [project] };
     if (request.method === "open_project") return { type: "project", project, trusted };
-    if (request.method === "list_sessions") return { type: "sessions", sessions: [{ id: "s", title: "Plan", state }] };
+    if (request.method === "list_sessions")
+      return { type: "sessions", sessions: [{ id: "s", title: "Plan", state, kind: "lead", origin: null }] };
+    if (request.method === "list_documents") return { type: "documents", documents };
     if (request.method === "attach") {
       return { type: "attached", cursor: { stream: "x", seq }, view: { state, entries, leftovers: [] }, missed: [] };
     }
     return undefined;
   };
+  localStorage.clear();
+  vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
   vi.stubGlobal(
     "IntersectionObserver",
     class {
@@ -136,4 +142,32 @@ test("only the end of a long conversation is drawn", async () => {
   await openProject();
   expect(screen.getAllByText("message 9999").length).toBeGreaterThan(0);
   expect(document.querySelectorAll(".theirs").length).toBeLessThanOrEqual(80);
+});
+
+test("the documents of the project appear and follow changes on disk", async () => {
+  documents = [{ path: "docs/plan.md", draft: true }];
+  await openProject();
+  expect(core.requests).toContainEqual({ method: "watch_documents", project: "p" });
+  await userEvent.click(await screen.findByRole("button", { name: "docs" }));
+  expect(screen.getByTitle("docs/plan.md").textContent).toContain(text("documents.unsaved"));
+  documents = [{ path: "docs/other.md", draft: false }];
+  await act(async () => core.send([{ about: "documents", project: "p" }]));
+  await screen.findByTitle("docs/other.md");
+  expect(screen.queryByTitle("docs/plan.md")).toBeNull();
+});
+
+test("a side question opens beside the lead conversation", async () => {
+  await openProject();
+  const usual = core.answer;
+  const question = { id: "q", title: "Why?", state, kind: "question", origin: "docs/plan.md" } as const;
+  core.answer = (request) => {
+    if (request.method === "list_sessions") return { type: "sessions", sessions: [question] };
+    return usual(request);
+  };
+  await tell({ type: "state", state: "working" });
+  await userEvent.click(await screen.findByRole("button", { name: /Why\?/ }));
+  const window = await screen.findByRole("dialog");
+  expect(window.textContent).toContain(text("questions.note"));
+  await userEvent.click(screen.getByRole("button", { name: text("questions.close") }));
+  expect(screen.queryByRole("dialog")).toBeNull();
 });

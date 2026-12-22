@@ -20,7 +20,7 @@ Choose technology against the [performance requirements](../product/gereksinimle
 | 8 | Database | Use SQLite and its full-text index. | It works offline without a database server. | Delegated |
 | 9 | Git | Run the user's installed Git executable. | Existing configuration, hooks and credentials keep working. | Delegated |
 | 10 | Secrets | Use the operating system credential store. | This applies [security decision 11](../product/guvenlik.md). | Delegated |
-| 11 | Versions | Commit lock files and update dependencies in separate reviewed changes. | Builds stay repeatable and regressions traceable. | Delegated |
+| 11 | Versions | Commit lock files, pin interface libraries to exact versions and update dependencies in separate reviewed changes. | Builds stay repeatable and regressions traceable. | Delegated |
 | 12 | Linux packages | Publish a Debian package and an AppImage first. | One integrates with Ubuntu and the other runs without installation. | Delegated |
 | 13 | Fallback | Reconsider the shell if terminal, Markdown or rendering tests fail on WebKitGTK. | The web interface can largely move to another shell. | Delegated |
 | 14 | Playground isolation | Run executable content in a separate web view with its own rules, processes and memory limit. | [Trial 05](../../experiments/05-playground/README.md) showed that a stuck page freezes the application when it shares its web view. | Delegated |
@@ -43,12 +43,26 @@ The same interface draft was opened on the development laptop on 2026-12-22. Mem
 | Measure | Target | Result |
 |---|---|---|
 | Opening until the page asks for its folder | 2 seconds | 0.67 to 0.78 seconds |
-| Memory with one project open | 300 MB | 166 to 212 MB across two builds |
+| Memory at the trust question | 300 MB with one project open | 166 to 212 MB across two builds |
 | Idle processor use | 1 percent of one core | 0.1 percent over one minute, after the first seconds |
 | Package size | 100 MB | 3.8 MB |
 
 The two shorter idle samples gave 1.0 and 1.7 percent, and their cause was not isolated. The opening figure ends just before the first content appears. It cannot be compared directly with trial 01, which ran in power saver mode. The memory difference between the two builds was not explained.
 
+## Vertical slice measurement
+
+Measured on 2026-12-22 in headless Chromium against the real core, on the development laptop.
+
+| Measure | Target | Result |
+|---|---|---|
+| List of a project with 10,000 files, 2,501 of them documents | 1 second | 0.3 seconds until the list is visible |
+| Slowest key while typing in a 256 KB document with about 3,000 tables | 50 ms | 48 ms at a normal typing speed, 32 ms median |
+| Open that document | None set | 0.8 seconds |
+
+`tools/measure.py` ran the package five times in the Tauri window. It opened in 0.80 to 1.40 seconds and used 245 to 247 MB, with 0.03 percent idle processor use and a package of 5.0 MB. These memory figures, like those of the walking skeleton, were taken at the trust question, before a document and its editor are loaded.
+
+CodeMirror view 6.44.4 stops responding when text is typed directly above a table. The project stays on 6.44.3 until a later version passes the test for this case.
+
 ## Required validation
 
-Measure scrolling again on mains power. Repeat the measurements with a long conversation in the product, a document, a terminal and a project index.
+Measure scrolling again on mains power. Measure memory with an open document and typing in the Tauri window. Repeat the measurements with a long conversation in the product, a terminal and a project index.
