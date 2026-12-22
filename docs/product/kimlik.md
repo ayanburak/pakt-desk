@@ -11,6 +11,7 @@ Status — **Draft**
 | 6 | Input | Give keyboard and mouse workflows equal priority. | Users switch between command entry and direct manipulation of documents. |
 | 7 | Distribution | Publish initial installation packages through GitHub Releases. | Users can install a build without compiling the source. |
 | 8 | Pricing | Offer all features free of charge initially. | This keeps the initial release accessible while leaving future pricing open. |
+| 9 | License | Release the project under the [Mozilla Public License 2.0](../../LICENSE). | File-level copyleft keeps distributed changes to covered files open while allowing separate extensions to use other licenses. |
 | 10 | Release stages | Start with an experimental alpha, then beta, then a stable release. | Changes to existing AI installations need testing before broad rollout. |
 | 11 | Interface | Support English and Turkish. | Both local and international users should be able to work in their preferred language. |
 | 12 | Diagnostics | Write terminal output, technical errors and logs in English. | Contributors can compare diagnostic messages across interface languages. |

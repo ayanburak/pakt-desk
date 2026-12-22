@@ -1,0 +1,40 @@
+# Technical foundation
+
+Status — **Draft**
+
+## Principles
+
+Choose technology against the [performance requirements](../product/gereksinimler.md). Items marked for validation below must pass a prototype before product code depends on them.
+
+## Decisions
+
+| ID | Topic | Decision | Rationale | Basis |
+|---|---|---|---|---|
+| 1 | Desktop shell | Use Tauri 2 with the operating system web engine. | Electron exceeds the download target before application code is added. | Owner |
+| 2 | Core language | Write the core in stable Rust. | It needs no bundled runtime and fits the memory target. | Owner |
+| 3 | Interface | Use strict TypeScript and React. | Contributors know React widely and the main editor and terminal libraries work with it. | Delegated |
+| 4 | Shared types | Generate TypeScript types from the Rust definitions. | Manual copies would drift apart. | Delegated |
+| 5 | Code editor | Use CodeMirror 6 for code and Markdown source. | It supports large files and loads features separately. | Delegated |
+| 6 | Visual Markdown | Select the visual editor through a prototype that preserves untouched source text exactly. | Reformatting a whole file after a small edit would pollute changes. | Delegated |
+| 7 | Terminal | Use xterm.js with pseudo-terminals owned by the core. | A terminal must survive an interface restart. | Delegated |
+| 8 | Database | Use SQLite and its full-text index. | It works offline without a database server. | Delegated |
+| 9 | Git | Run the user's installed Git executable. | Existing configuration, hooks and credentials keep working. | Delegated |
+| 10 | Secrets | Use the operating system credential store. | This applies [security decision 11](../product/guvenlik.md). | Delegated |
+| 11 | Versions | Commit lock files and update dependencies in separate reviewed changes. | Builds stay repeatable and regressions traceable. | Delegated |
+| 12 | Linux packages | Publish a Debian package and an AppImage first. | One integrates with Ubuntu and the other runs without installation. | Delegated |
+| 13 | Fallback | Reconsider the shell if terminal, Markdown or rendering tests fail on WebKitGTK. | The web interface can largely move to another shell. | Delegated |
+
+## Initial measurement
+
+The same interface draft was opened on the development laptop on 2026-12-22. Memory is the proportional share across all processes. WebKitGTK used a small Python window, so Tauri itself remains unmeasured.
+
+| Measure | Electron 45.8.2 | WebKitGTK 2.52 |
+|---|---|---|
+| Idle memory | 268 to 287 MB | 208 to 214 MB |
+| Memory with 2,000 messages | 302 to 318 MB | 243 to 249 MB |
+| Median frame time while scrolling | 6.9 ms | 17 ms |
+| Compressed runtime | 119 MB | Supplied by the system |
+
+## Required validation
+
+Test Tauri memory and startup, terminal throughput, visual Markdown fidelity, input latency, Playground isolation and a conversation with 10,000 messages. Repeat on an integrated and a dedicated GPU.

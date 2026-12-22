@@ -1,0 +1,41 @@
+# Roadmap
+
+Status — **Draft**
+
+## Decisions
+
+| ID | Topic | Decision | Rationale | Basis |
+|---|---|---|---|---|
+| 1 | Order | Test the riskiest assumptions first, then deliver the document and lead chat workflow. | This is the center of the product and its strongest difference. | Delegated |
+| 2 | Active work | Keep one milestone active at a time. | Parallel milestones hide unfinished work. | Delegated |
+| 3 | GitHub scope | Include issues, local boards and basic pull requests in v1.0 and defer the remaining GitHub views to later 1.x releases. | GitHub already provides them while the core workflow has no replacement. | Delegated |
+| 4 | Agent meetings | Consider [agent decision 17](../product/ajanlar.md) after v1.0. | Reliable single-agent coordination must come first. | Delegated |
+| 5 | Daily use | Use the application for its own development from the first alpha. | Real use exposes problems before public release. | Delegated |
+
+## Milestones
+
+| Milestone | Result |
+|---|---|
+| M0 Prototype | Answers to the technical questions below |
+| M1 Walking skeleton | A minimal path from interface through core to storage and one provider, with automated checks |
+| M2 Vertical slice | A finished document and lead chat workflow with an independent question |
+| M3 First alpha | The [first usable alpha](../product/kapsam.md) with all three tools |
+| M4 Continuity | Multiple accounts, quota status, checkpoints and handoff |
+| M5 Coordination | Decisions, context tools, auxiliary sessions and subagents |
+| M6 Setup management | Tool installation, instructions, skills, hooks and MCP |
+| M7 Project work | Local tasks, Git and basic GitHub integration |
+| M8 Memory and Playground | Search, timeline, Playground, storage and cleanup views |
+| M9 Beta | Defect correction, accessibility, translation, packaging and guides without new features |
+| M10 Stable release | Version 1.0 |
+
+## Prototype questions
+
+| Trial | Question | Success condition |
+|---|---|---|
+| 01 Shell | Does Tauri meet the memory and startup targets with a terminal and long conversation? | Targets met on the reference configuration, with readable output and no lost terminal text |
+| 02 Markdown | Can a visual edit preserve the rest of the source? | Untouched parts remain identical across a representative document set |
+| 03 Providers | Can each tool stream, request approval, stop and resume through a structured interface? | Each action demonstrated or recorded as unsupported |
+| 04 Continuity | Can work survive an interface crash and an agent change? | A core-owned job continues once, without repeated commands |
+| 05 Playground | Can untrusted content remain isolated? | Attempts to reach files, network and application data are blocked |
+
+Run trial 03 first with the shortest useful test. A provider limitation could change the product more than a rendering problem.

@@ -1,0 +1,47 @@
+# Subsystem contracts
+
+Status — **Draft**
+
+## Decisions
+
+| ID | Topic | Decision | Rationale | Basis |
+|---|---|---|---|---|
+| 1 | Contract scope | Keep contracts small and focused on one responsibility. | Consumers should not depend on operations they do not use. | Delegated |
+| 2 | Signatures | Keep method signatures in code and purposes in this document. | Two copies of a signature would drift apart. | Delegated |
+| 3 | Client version | Negotiate a contract version when a client connects. | An updated interface may meet an older running core. | Delegated |
+| 4 | Event order | Order events within a session and let clients resume from the last received event. | Reconnecting must not lose or duplicate messages. | Delegated |
+| 5 | Errors | Return a stable error code, an English diagnostic and whether retrying is safe. | The interface needs to translate errors and avoid unsafe retries. | Delegated |
+
+## Contracts
+
+| Contract | Owner | Responsibility | Main users |
+|---|---|---|---|
+| `ProviderAdapter` | Providers | Connect one AI tool to a session | Sessions |
+| `CapabilityReader` | Providers | Report what an installed tool supports | Sessions, clients |
+| `UsageReader` | Providers | Read available quota information | Context, Agents |
+| `ProcessHost` | Processes | Control child processes | Agents, Sessions, Git |
+| `CheckpointStore` | Sessions | Preserve recoverable task state | Agents |
+| `TaskLease` | Agents | Grant exclusive control of a task | Sessions |
+| `PermissionPolicy` | Permissions | Evaluate a requested operation | Every changing subsystem |
+| `ProjectFiles` | Files | Access permitted project files | Documents, Search, Playground |
+| `SearchSource` | Search | Supply searchable records | Record owners |
+| `SettingsReader` | Settings | Resolve an effective preference | Every configurable subsystem |
+| `SecretStore` | Providers | Access application-managed secrets | Providers, GitHub |
+| `PlatformServices` | Composition | Supply operating system operations | Infrastructure |
+
+## Events
+
+| Event | Publisher | Main listeners |
+|---|---|---|
+| `ProjectOpened`, `ProjectClosed` | Workspace | Search, History, Processes |
+| `FileChanged` | Files | Documents, Search, History, Git |
+| `SessionStateChanged` | Sessions | Agents, History, clients |
+| `MessageReceived` | Sessions | Context, Search, clients |
+| `ApprovalRequested`, `ApprovalResolved` | Permissions | Sessions, History, clients |
+| `QuotaExhausted`, `QuotaRestored` | Providers | Agents, Sessions |
+| `TaskTransferred` | Agents | Sessions, History |
+| `DecisionActivated` | Decisions | Context, Search, History |
+| `ProcessExited` | Processes | Agents, Sessions, History |
+| `SettingChanged` | Settings | Affected subsystems |
+
+Changing the responsibility of a contract or the meaning of an event requires an architectural decision. Additions belong in the same commit as their implementation.
