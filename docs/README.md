@@ -34,6 +34,7 @@ Status — **Draft**
 |---|---|---|
 | [Visual identity and design language](ux/tasarim.md) | Style, themes, colour roles and typography | Approved |
 | [Interface layout and interaction](ux/arayuz.md) | Panels, navigation, conversation layout and interaction rules | Approved |
+| [Interface draft](ux/taslak.html) | Interactive page used to choose the layout and appearance | Reference |
 | [Customization and accessibility](ux/erisilebilirlik.md) | Keyboard use, scaling, screen readers and preferences | Approved |
 | [Language and localization](ux/dil.md) | Language selection, translation and regional formats | Approved |
 

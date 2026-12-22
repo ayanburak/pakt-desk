@@ -4,7 +4,7 @@ Status — **Approved**
 
 ## Principles
 
-Apply [order and control](../product/vizyon.md) to the main window. The document and the lead agent stay visible together. See the [design language](tasarim.md) for appearance.
+Apply [order and control](../product/vizyon.md) to the main window. The document and the lead agent stay visible together. See the [design language](tasarim.md) for appearance. The [interactive draft](taslak.html) opens with the layout and appearance the owner selected. Its content is invented, the rejected alternatives remain available in it, and opening it loads fonts from Google.
 
 ## Decisions
 

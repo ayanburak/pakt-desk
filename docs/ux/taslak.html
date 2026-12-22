@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html lang="tr" data-duzen="masa" data-gorunum="atolye" data-sohbet="balon" data-tema="acik">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<title>Arayüz taslağı</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Commissioner:wght@400;500;650&family=IBM+Plex+Mono&family=IBM+Plex+Sans:wght@400;500;600&family=Literata:opsz,wght@7..72,400;7..72,600&family=Schibsted+Grotesk:wght@400;500;700&display=swap">
+<style>
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%;margin:0}
+/* Görünümler */
+[data-gorunum=kartoteks]{--ui:"IBM Plex Sans",sans-serif;--oku:"IBM Plex Sans",sans-serif;--r:0px;--bg:#fff;--yan:#e9edf0;--yanink:#14232e;--ink:#14232e;--sol:#5b6a75;--cizgi:#c3ccd2;--vurgu:#c8381a;--vink:#fff;--sec:#d5dde2;--isaret:#ffd9cf}
+[data-gorunum=kartoteks][data-tema=koyu]{--bg:#10191f;--yan:#18242c;--yanink:#dbe4e9;--ink:#dbe4e9;--sol:#8fa0ab;--cizgi:#2d3d47;--vurgu:#ff7a59;--vink:#10191f;--sec:#263640;--isaret:#5a2b1f}
+[data-gorunum=harita]{--ui:"Commissioner",sans-serif;--oku:"Literata",serif;--r:7px;--bg:#fbfcfa;--yan:#1d4a45;--yanink:#e2efeb;--ink:#17302d;--sol:#5d726e;--cizgi:#d3ddd9;--vurgu:#1b6f8a;--vink:#fff;--sec:#2c625b;--isaret:#cfe8ef}
+[data-gorunum=harita][data-tema=koyu]{--bg:#122220;--yan:#0c1917;--yanink:#cfe0db;--ink:#dce8e4;--sol:#8ea6a0;--cizgi:#29403c;--vurgu:#6fc3dc;--vink:#0c1917;--sec:#203935;--isaret:#1f4a58}
+[data-gorunum=atolye]{--ui:"Schibsted Grotesk",sans-serif;--oku:"Schibsted Grotesk",sans-serif;--r:12px;--bg:#fff;--yan:#fff;--yanink:#1b1b1d;--ink:#1b1b1d;--sol:#6c6c72;--cizgi:#ececee;--vurgu:#1b1b1d;--vink:#fff;--sec:#ffe45c;--isaret:#fff0a0}
+[data-gorunum=atolye][data-tema=koyu]{--bg:#1b1b1d;--yan:#1b1b1d;--yanink:#ececee;--ink:#ececee;--sol:#9b9ba3;--cizgi:#303034;--vurgu:#ffe45c;--vink:#1b1b1d;--sec:#4b4415;--isaret:#5c5317}
+body{display:grid;grid-template-rows:44px 1fr auto;background:var(--bg);color:var(--ink);font:14px/1.45 var(--ui)}
+button,input,textarea{font:inherit;color:inherit;background:none;border:0;padding:0}
+button{cursor:pointer;text-align:left}
+:focus-visible{outline:2px solid var(--vurgu);outline-offset:1px}
+[hidden]{display:none!important}
+.sol{color:var(--sol)}
+/* Üst çubuk */
+header{display:flex;align-items:center;gap:16px;padding:0 14px;border-bottom:1px solid var(--cizgi)}
+header b{font-weight:600;white-space:nowrap}
+#ara{flex:0 1 380px;margin:auto;border:1px solid var(--cizgi);border-radius:var(--r);padding:5px 12px;color:var(--sol);display:flex;justify-content:space-between}
+header .d{white-space:nowrap}
+/* Gövde */
+#app{display:grid;min-height:0;position:relative;grid-template:"yan ana t soh" 1fr/var(--yw,230px) 1fr 6px var(--sw,390px)}
+#yan{grid-area:yan;background:var(--yan);color:var(--yanink);overflow:auto;padding:12px 8px;border-right:1px solid var(--cizgi)}
+#ana{grid-area:ana;display:flex;flex-direction:column;min-height:0}
+#tut{grid-area:t;cursor:col-resize;border-left:1px solid var(--cizgi)}
+#tut:hover{background:var(--cizgi)}
+#soh{grid-area:soh;display:flex;flex-direction:column;min-height:0;background:var(--bg)}
+#yan h2{font:500 13px var(--ui);opacity:.72;margin:16px 8px 4px}#yan h2:first-child{margin-top:2px}
+#yan button{display:flex;justify-content:space-between;gap:8px;width:100%;padding:6px 8px;border-radius:var(--r)}
+#yan button:hover,#yan .on{background:var(--sec)}
+#yan .on{font-weight:600}
+#yan small{font-size:13px;opacity:.75}
+#sek{display:flex;border-bottom:1px solid var(--cizgi);overflow-x:auto;flex:none}
+#sek button{padding:9px 16px;white-space:nowrap;color:var(--sol);border-right:1px solid var(--cizgi)}
+#sek .on{color:var(--ink);font-weight:600;box-shadow:inset 0 -2px var(--vurgu)}
+#belge{overflow:auto;flex:1;padding:36px 32px 80px}
+#belge article{max-width:680px;margin:auto;font:17px/1.68 var(--oku)}
+#belge h1{font-size:32px;line-height:1.15;margin:0 0 6px;font-weight:600;text-wrap:balance}
+#belge h2{font-size:21px;margin:34px 0 6px;font-weight:600}
+#belge p{margin:0 0 14px}
+#belge .kunye{font:13px var(--ui);color:var(--sol);margin-bottom:26px}
+#belge table{border-collapse:collapse;width:100%;font:15px/1.5 var(--ui)}
+#belge td,#belge th{text-align:left;padding:8px 12px 8px 0;border-bottom:1px solid var(--cizgi);vertical-align:top}
+mark{background:var(--isaret);color:inherit;cursor:pointer;padding:1px 0}
+/* Sohbet */
+#sbas{display:flex;justify-content:space-between;gap:10px;padding:10px 18px;border-bottom:1px solid var(--cizgi)}
+#akis{flex:1;overflow:auto;padding:18px}
+#akis>div{max-width:720px;margin:0 auto 22px;font:16px/1.6 var(--oku);overflow-wrap:anywhere}
+#akis .kim{font:500 13px var(--ui);color:var(--sol);margin-bottom:3px}
+#akis p{margin:0 0 8px}
+#akis .is{font:14px var(--ui);color:var(--sol);border-top:1px solid var(--cizgi);border-bottom:1px solid var(--cizgi);padding:7px 0;margin:8px 0}
+#akis summary{cursor:pointer}
+#akis .bag{color:var(--vurgu);text-decoration:underline;text-underline-offset:3px;font-weight:500}
+[data-sohbet=akis] .ben p{font-weight:600}
+[data-sohbet=balon] .ben{width:fit-content;max-width:84%!important;margin-right:0!important;background:var(--isaret);padding:9px 14px;border-radius:max(var(--r),4px)}
+[data-sohbet=balon] .ben .kim{display:none}
+[data-sohbet=balon] .o{background:color-mix(in srgb,var(--cizgi) 38%,transparent);padding:11px 14px;border-radius:max(var(--r),4px)}
+[data-sohbet=kayit] #akis>div{display:grid;grid-template-columns:64px 1fr;gap:12px;margin-bottom:0;padding:9px 0;border-bottom:1px solid var(--cizgi);font:14.5px/1.5 var(--ui)}
+[data-sohbet=kayit] #akis .ben{color:var(--vurgu)}
+#yaz{border-top:1px solid var(--cizgi);padding:10px 18px 12px}
+#yaz form{max-width:720px;margin:auto}
+#mesaj{width:100%;resize:none;height:50px;font:16px/1.5 var(--ui);outline-offset:4px}
+#yaz .alt{display:flex;justify-content:space-between;align-items:center;gap:10px}
+#yaz .gon{background:var(--vurgu);color:var(--vink);padding:6px 16px;border-radius:var(--r);font-weight:600}
+#bag{display:flex;align-items:center;gap:8px;color:var(--sol)}
+#bag i{width:70px;height:5px;background:linear-gradient(90deg,var(--vurgu) 38%,var(--cizgi) 38%)}
+/* Düzenler */
+[data-duzen=konusma] #app{grid-template:"yan soh t ana" 1fr/var(--yw,230px) 1fr 6px var(--sw,520px)}
+[data-duzen=odak] #app{grid-template:"ana" 1fr/1fr}
+[data-duzen=odak] #yan,[data-duzen=odak] #tut{display:none}
+[data-duzen=odak] #sek{border:0;justify-content:center}[data-duzen=odak] #sek button{border:0}
+[data-duzen=odak] #soh{grid-area:ana;justify-self:end;width:min(440px,100%);border-left:1px solid var(--cizgi);box-shadow:-12px 0 32px #0002}
+html:not([data-duzen=odak]) .yalnizodak{display:none}
+[data-duzen=odak] #soh:not(.acik){display:none}
+@media(min-width:861px){[data-duzen=odak] #app:has(#soh.acik){grid-template:"ana soh" 1fr/1fr 440px}[data-duzen=odak] #soh.acik{grid-area:soh;box-shadow:none}}
+/* Pencereler */
+.pen{position:fixed;z-index:5;background:var(--bg);border:1px solid var(--sol);border-radius:var(--r);box-shadow:0 14px 44px #0004;padding:14px}
+#soru{width:min(350px,92vw)}#soru input,#pal input{width:100%;padding:8px 10px;border:1px solid var(--cizgi);border-radius:var(--r);font-size:16px}
+#soru q{display:block;color:var(--sol);margin:6px 0 10px}#cevap{margin:10px 0 0}
+#pal{top:12vh;left:50%;translate:-50% 0;width:min(560px,92vw)}
+#pal button{display:flex;justify-content:space-between;gap:12px;width:100%;padding:8px 10px;border-radius:var(--r)}#pal button:hover{background:var(--isaret)}
+#ic{right:18px;bottom:150px;width:min(330px,92vw)}
+#ic div{display:grid;grid-template-columns:1fr 90px 46px;gap:8px;align-items:center;padding:4px 0}
+#ic i{height:7px;background:var(--vurgu)}
+.bas{display:flex;justify-content:space-between;font-weight:600;margin-bottom:6px}
+/* Taslak denetimi, ürünün parçası değil */
+footer{background:#26262b;color:#f2f2f4;font:14px/1.4 system-ui,sans-serif;display:flex;flex-wrap:wrap;gap:6px 26px;padding:8px 14px;align-items:center}
+footer div{display:flex;align-items:center;gap:2px;flex-wrap:wrap}footer span{color:#b3b3bb;margin-right:6px}
+footer button{padding:5px 10px;border-radius:5px}footer button.on{background:#f2f2f4;color:#26262b}
+@media(max-width:860px){html[data-duzen] #app{grid-template:"ana" 1fr/1fr}#yan,#tut{display:none}#soh{display:none}html[data-duzen=konusma] #soh{display:flex;grid-area:ana}html[data-duzen=konusma] #ana{display:none}#soh.acik{display:flex;grid-area:ana}html:not([data-duzen=konusma]) .yalnizodak{display:block!important}#belge{padding:24px 16px}header .d.sol{display:none}}
+</style></head>
+<body>
+<header><b>Örnek proje</b><button id="ara" aria-label="Ara ya da komut yaz"><span>Ara ya da komut yaz</span><span>Ctrl K</span></button><span class="d sol">main, 3 değişiklik</span><button class="d yalnizodak" id="sac">Sohbet</button></header>
+<main id="app">
+<nav id="yan" aria-label="Proje"></nav>
+<section id="ana"><div id="sek"></div><div id="belge"></div></section>
+<div id="tut" title="Genişliği değiştirmek için sürükle"></div>
+<section id="soh" aria-label="Ana ajanla sohbet"><div id="sbas"><b>Ana ajan</b><span class="sol">Codex 2</span></div><div id="akis"></div>
+<div id="yaz"><form id="form"><textarea id="mesaj" aria-label="Mesaj" placeholder="Ana ajana yaz"></textarea><div class="alt"><button type="button" id="bag"><i></i>Bağlam %38</button><button class="gon">Gönder</button></div></form></div></section>
+</main>
+<footer id="den" aria-label="Taslak seçenekleri"></footer>
+<div id="soru" class="pen" hidden><div class="bas">Bağımsız soru<button data-kapat>Kapat</button></div><span class="sol">Ana konuşmaya eklenmez.</span><q></q><form id="sform"><input id="sgir" aria-label="Soru" placeholder="Bu bölüm hakkında sor"></form><p id="cevap" hidden></p></div>
+<div id="pal" class="pen" hidden><input id="pgir" aria-label="Arama" placeholder="Ara, komut için > yaz"><div id="pson"></div></div>
+<div id="ic" class="pen" hidden><div class="bas" style="display:flex">Bağlamda ne var?<button data-kapat>Kapat</button></div><section id="icl"></section><p class="sol" style="margin:8px 0 0">Örnek değerler, sağlayıcı bildirimi değil.</p></div>
+<script>{
+const $=s=>document.querySelector(s),R=document.documentElement;
+const belgeler={
+"Bağlam yönetimi":`<h1>Bağlam yönetimi</h1><p class="kunye">Onaylı belge. Son düzenleyen Codex 2, dün 18.43</p><p>Uzun süren bir işte en değerli kaynak ana ajanın çalışma bağlamıdır. Her ek soru, her uzun çıktı ve her tekrar edilen dosya bu alandan yer kaplar.</p><h2>Bağımsız sorular</h2><p><mark tabindex="0" role="button">Bir belge ya da karar hakkında sorulan soru ana konuşmayı büyütmez.</mark> Soru küçük bir pencerede açılır ve yalnızca seçilen metni görür. Sonuç, kullanıcı isterse ana ajana gönderilir.</p><h2>Bütçe</h2><table><tr><th>Durum<th>Uygulamanın davranışı</tr><tr><td>Rahat<td>Yalnızca gösterge görünür</tr><tr><td>Eşiğe yaklaştı<td>Büyük kaynaklar listelenir</tr><tr><td>Sıkıştırma yakın<td>Çalışma durumu önceden kaydedilir</tr></table><h2>Büyük çıktılar</h2><p>Test ve derleme çıktısının tamamı cihazda saklanır. Ajana ilgili satırlar gider, gerisi istenince okunur.</p>`,
+"Kararlar":`<h1>Kararlar</h1><p class="kunye">3 karar onay bekliyor</p><h2>Bekleyen</h2><table><tr><th>Karar<th>Öneren</tr><tr><td>Terminal çıktısı 30 gün saklansın<td>Codex 2</tr><tr><td>Kapalı projeler indekslenmesin<td>Claude 1</tr><tr><td>Sekmeler önizleme olarak açılsın<td>Codex 2</tr></table>`,
+"Yol haritası":`<h1>Yol haritası</h1><p class="kunye">Taslak belge</p><p>İlk alfa belgeleri okuma, dosya gezme ve ana ajanla konuşma üzerine kurulur.</p><h2>Sıradaki iş</h2><p>Markdown editörünün yürüyen iskeleti.</p>`};
+const yan=[["Çalışma",[["Genel bakış",""],["Kararlar","3"],["Görevler","6"],["Değişiklikler","3"]]],["Belgeler",[["Bağlam yönetimi",""],["Yol haritası",""]]],["Oturumlar",[["Ana ajan","çalışıyor"],["Araştırma","bitti"]]],["Playground",[["Editör denemesi",""]]]];
+let acik="Bağlam yönetimi",sek=["Bağlam yönetimi","Kararlar"];
+function ac(a){if(!belgeler[a]){return}acik=a;if(!sek.includes(a))sek.push(a);ciz();$("#belge").scrollTop=0}
+function ciz(){
+ $("#yan").innerHTML=yan.map(([b,l])=>`<h2>${b}</h2>`+l.map(([a,s])=>`<button data-ac="${a}" class="${a===acik?"on":""}">${a}<small>${s}</small></button>`).join("")).join("");
+ $("#sek").innerHTML=sek.map(a=>`<button data-ac="${a}" class="${a===acik?"on":""}">${a}</button>`).join("");
+ $("#belge").innerHTML=`<article>${belgeler[acik]}</article>`}
+$("#akis").innerHTML=[
+["ben","Sen","<p>Bağlam belgesindeki bütçe bölümünü kontrol et. Eksik bir durum var mı?</p>"],
+["o","Codex 2",`<details class="is"><summary>2 belge okudu, 1 karşılaştırma yaptı</summary><p>Bağlam yönetimi, Kararlar</p></details><p>Bir durum eksik. Bütçe dolduğunda ne olacağı yazmıyor.</p><p>Üç davranış mümkün: görevi durdurmak, uyarıp devam etmek ya da sana sormak. Seçimin <button class="bag" data-ac="Kararlar">Kararlar</button> belgesine öneri olarak eklenir.</p>`],
+["ben","Sen","<p>Bana sorsun. Belgeye ekleyip farkı göster.</p>"],
+["o","Codex 2",`<p>Öneriyi hazırladım, <button class="bag" data-ac="Bağlam yönetimi">Bağlam yönetimi</button> belgesinde bir satır değişecek. Onaylamadan dosyaya yazmıyorum.</p>`]
+].map(([c,k,m])=>`<div class="${c}"><div class="kim">${k}</div><div>${m}</div></div>`).join("");
+const sec={duzen:["Düzen",{masa:"1 Masa",konusma:"2 Konuşma önde",odak:"3 Odak"}],gorunum:["Görünüm",{kartoteks:"1 Kartoteks",harita:"2 Harita",atolye:"3 Atölye"}],sohbet:["Sohbet",{akis:"1 Belge gibi",balon:"2 Balon",kayit:"3 Kayıt"}],tema:["Tema",{acik:"Açık",koyu:"Koyu"}]};
+function den(){$("#den").innerHTML=Object.entries(sec).map(([k,[ad,o]])=>`<div><span>${ad}</span>${Object.entries(o).map(([v,t])=>`<button data-k="${k}" data-v="${v}" aria-pressed="${R.dataset[k]===v}" class="${R.dataset[k]===v?"on":""}">${t}</button>`).join("")}</div>`).join("")}
+const komut=["Yeni belge oluştur","Yeni oturum başlat","Yan paneli gizle ya da göster"];
+function pal(){const q=$("#pgir").value,k=q.startsWith(">"),f=(k?q.slice(1):q).trim().toLocaleLowerCase("tr");
+ const l=(k?komut.map(x=>[x,"Komut"]):Object.keys(belgeler).map(x=>[x,"Belge"])).filter(([x])=>x.toLocaleLowerCase("tr").includes(f));
+ $("#pson").innerHTML=l.map(([x,t])=>`<button data-p="${x}">${x}<span class="sol">${t}</span></button>`).join("")||`<p class="sol">Sonuç yok.</p>`}
+function kapat(){document.querySelectorAll(".pen").forEach(p=>p.hidden=true)}
+function palAc(){kapat();$("#pal").hidden=false;$("#pgir").value="";pal();$("#pgir").focus()}
+function soruAc(m,r){kapat();const s=$("#soru");s.hidden=false;s.querySelector("q").textContent=m;$("#cevap").hidden=true;$("#sgir").value="";s.style.left=Math.max(8,Math.min(r.left,innerWidth-366))+"px";s.style.top=Math.max(8,Math.min(r.bottom+8,innerHeight-290))+"px";$("#sgir").focus()}
+$("#icl").innerHTML=[["Konuşma",16],["Dosya içerikleri",11],["Yönergeler",6],["Araç tanımları",5]].map(([a,y])=>`<div><span>${a}</span><span><i style="display:block;width:${y*6}%"></i></span><span>%${y}</span></div>`).join("");
+document.addEventListener("click",e=>{const b=e.target.closest("button,mark");
+ if(!b){if(!e.target.closest(".pen")&&!String(getSelection()))kapat();return}
+ if(b.dataset.k){R.dataset[b.dataset.k]=b.dataset.v;$("#app").removeAttribute("style");den()}
+ else if(b.dataset.ac)ac(b.dataset.ac);
+ else if(b.dataset.p){kapat();if(b.dataset.p===komut[2]){const y=$("#app");y.style.setProperty("--yw",y.style.getPropertyValue("--yw")==="0px"?"230px":"0px");$("#yan").hidden=y.style.getPropertyValue("--yw")==="0px"}else ac(b.dataset.p)}
+ else if("kapat" in b.dataset)kapat();
+ else if(b.id==="ara")palAc();
+ else if(b.id==="sac")$("#soh").classList.toggle("acik");
+ else if(b.id==="bag"){const h=$("#ic").hidden;kapat();$("#ic").hidden=!h}
+ else if(b.matches("mark")&&!String(getSelection()))soruAc(b.textContent,b.getBoundingClientRect())});
+$("#belge").addEventListener("mouseup",()=>setTimeout(()=>{const s=getSelection(),m=String(s).trim();if(m)soruAc(m.length>140?m.slice(0,140)+"…":m,s.getRangeAt(0).getBoundingClientRect())}));
+document.addEventListener("keydown",e=>{if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==="k"){e.preventDefault();palAc()}if(e.key==="Escape")kapat();if(e.key==="Enter"&&e.target.matches("mark"))e.target.click()});
+$("#pgir").addEventListener("input",pal);
+$("#mesaj").addEventListener("keydown",e=>{if(e.key==="Enter"&&!e.shiftKey){e.preventDefault();$("#form").requestSubmit()}});
+$("#sform").addEventListener("submit",e=>{e.preventDefault();if(!$("#sgir").value.trim())return;$("#cevap").hidden=false;$("#cevap").textContent="Örnek cevap burada görünür. Ana ajanın bağlamı %38 olarak kaldı."});
+$("#form").addEventListener("submit",e=>{e.preventDefault();const m=$("#mesaj").value.trim();if(!m)return;for(const[c,k,t]of[["ben","Sen",m],["o","Codex 2","Bu bir taslak, gerçek ajan bağlı değil. Mesajının görünümünü burada deneyebilirsin."]]){const d=document.createElement("div");d.className=c;const a=document.createElement("div");a.className="kim";a.textContent=k;const g=document.createElement("div"),p=document.createElement("p");p.textContent=t;g.append(p);d.append(a,g);$("#akis").append(d)}$("#mesaj").value="";$("#akis").scrollTop=1e6});
+$("#tut").addEventListener("pointerdown",e=>{const t=e.target;t.setPointerCapture(e.pointerId);t.onpointermove=v=>$("#app").style.setProperty("--sw",Math.max(300,Math.min(innerWidth*.6,innerWidth-v.clientX))+"px");t.onpointerup=()=>t.onpointermove=null});
+ciz();den();
+}</script></body></html>
