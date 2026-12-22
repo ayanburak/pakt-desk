@@ -33,6 +33,8 @@ The tools ran together on 2026-12-22 on one laptop, so these timings are not per
 
 ## Running the trial
 
+The connection code is in `trial_wire.py` because trial 04 uses it as well.
+
 Each command uses the signed-in account and spends a small amount of quota. Sessions remain in the tool's history and their IDs are printed.
 
 ```bash

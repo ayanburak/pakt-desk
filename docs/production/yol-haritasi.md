@@ -38,4 +38,4 @@ Status — **Draft**
 | 04 Continuity | Can work survive an interface crash and an agent change? | A core-owned job continues once, without repeated commands |
 | 05 Playground | Can untrusted content remain isolated? | Attempts to reach files, network and application data are blocked |
 
-[Trial 03](../../experiments/03-provider-sessions/README.md) passed on 2026-12-22 for the basic session flow. Trial 04 comes next because it uses the same connections and tests whether running work can survive a change of agent.
+[Trial 03](../../experiments/03-provider-sessions/README.md) passed on 2026-12-22 for the basic session flow. [Trial 04](../../experiments/04-continuity/README.md) passed on the same date, with a real exhausted quota and command cleanup still untested. Trial 02 comes next because it needs no system packages.

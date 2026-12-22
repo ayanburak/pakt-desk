@@ -12,6 +12,7 @@ Status — **Draft**
 | 4 | Single controller | Give one agent at a time a lease to control a task. | Two agents must not repeat the same commands. | Delegated |
 | 5 | Uncertain outcome | Never automatically repeat a command whose outcome is unknown. | Repetition can cause duplicate changes. | Delegated |
 | 6 | Shutdown | Stop accepting work, save checkpoints, close processes in order and report survivors. | Exit should leave no hidden process. | Delegated |
+| 7 | Job identity | Identify a process by its ID and start time, and report it as lost when it disappears without an exit code. | Systems reuse process IDs and an absent process may not have succeeded. | Delegated |
 
 ## Startup
 
@@ -43,7 +44,7 @@ Status — **Draft**
 5. Transfer the task lease after verification.
 6. End the previous agent only after the transfer succeeds.
 
-If verification fails, keep existing processes and return control to the user. Processes started inside a provider CLI may end with that CLI. Never describe them as transferable without evidence.
+If verification fails, keep existing processes and return control to the user. Processes started inside a provider CLI may outlive it without an owner. Track them, and never describe them as transferable without evidence. [Trial 04](../../experiments/04-continuity/README.md) completed this sequence between two Codex accounts and from Codex to Claude Code.
 
 ## Session states
 

@@ -59,7 +59,7 @@ The interface can close or fail without taking agent work with it. Every piece o
 
 ## Failure boundary
 
-An interface failure leaves the core and its tasks running. A core failure can end connected agents and terminals. On restart, recover sessions from checkpoints and identify unfinished work before resuming it.
+An interface failure leaves the core and its tasks running. A core failure can end connected agents and terminals, while jobs started in their own session continue. On restart, recover sessions from checkpoints and identify unfinished work before resuming it.
 
 ## Requirement trace
 

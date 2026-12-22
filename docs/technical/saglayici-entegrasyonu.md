@@ -25,6 +25,7 @@ Run the user's official tools through their supported interfaces. Provider rules
 | 13 | Stopping | After stopping a turn, verify that its commands ended and offer to terminate any that remain. | A Codex command continued after its turn was interrupted. | Delegated |
 | 14 | Command record | Record commands from tool events as well as approval requests. | Some tools run commands they consider safe without asking. | Delegated |
 | 15 | Startup status | Show tool startup and MCP startup separately from the model response. | A slow MCP server can look like a slow model. | Delegated |
+| 16 | Waiting | Offer agents a tool that returns when a core job ends. | Guessed sleep times hold a turn open longer than needed. | Delegated |
 
 ## Initial adapters
 
@@ -53,7 +54,7 @@ This is a reading of public documents and not legal advice. Do not use provider 
 | Playground | Create, update and present an item |
 | Tasks | Read, create and update a task |
 | Settings | Read and change application preferences |
-| Processes | Start, inspect and stop a core-owned job |
+| Processes | Start, inspect, wait for and stop a core-owned job |
 | Sessions | Send a message or result to an authorized session |
 
 An agent cannot approve its own proposal. Apply the [security rules](../product/guvenlik.md) to every call.
