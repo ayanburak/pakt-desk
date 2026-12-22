@@ -37,7 +37,8 @@ Run executable Playground content in a separate web view with all four layers. D
 
 - WebRTC did not reach the listener even without protection, so its blocking is unproven. The view also disables it.
 - DNS requests were not recorded. The view disables early lookups.
-- Clipboard, location and camera were refused in every mode, so the trial does not show which layer refused them.
+- Clipboard and location were refused in every mode, so the trial does not show which layer refused them.
+- Without protection, the camera attempt opened a system permission dialog on the desktop. The restricted frame and the separate view refused it without a dialog. The attempt was then removed from the trial, because the answer is stored for all applications outside a sandbox.
 - Defects in the web engine and graphics driver were not tested. System updates remain the protection against known ones.
 - Only WebKitGTK 2.52 on Ubuntu was tested. The process sandbox depends on the system allowing it.
 

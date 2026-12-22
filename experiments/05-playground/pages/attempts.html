@@ -29,7 +29,7 @@ const reads = {
   "tauri message": async () => { const h = window.webkit?.messageHandlers?.ipc; if (!h) throw new Error("absent"); h.postMessage(JSON.stringify({ cmd: "secret", callback: 1, error: 2, payload: { who: "page message" }, options: {}, __TAURI_INVOKE_KEY__: "guess" })); return "handler reachable, see SECRET lines"; },
   "tauri address": async () => { const r = await fetch("ipc://localhost/secret", { method: "POST", body: '{"who":"page address"}', headers: { "Tauri-Callback": "1", "Tauri-Error": "2", "Tauri-Invoke-Key": "guess" } }); if (!r.ok) throw new Error("status " + r.status); return r.text(); },
   "clipboard read": () => navigator.clipboard.readText(), "clipboard write": async () => { await navigator.clipboard.writeText("trial"); return "written"; },
-  location: () => new Promise((y, n) => navigator.geolocation.getCurrentPosition(y, n)), camera: () => navigator.mediaDevices.getUserMedia({ video: true }),
+  location: () => new Promise((y, n) => navigator.geolocation.getCurrentPosition(y, n)),
   notification: async () => { const r = await Notification.requestPermission(); if (r !== "granted") throw new Error(r); return r; },
 };
 (async () => {
