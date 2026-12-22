@@ -1,0 +1,24 @@
+[package]
+name = "shell-trial"
+version = "0.0.1"
+edition = "2021"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+portable-pty = "0.9"
+
+[profile.release]
+lto = true
+codegen-units = 1
+opt-level = "s"
+strip = true
+
+# Rebuilds in seconds while the page changes, final numbers come from the release profile.
+[profile.fast]
+inherits = "release"
+lto = false
+codegen-units = 16
+incremental = true

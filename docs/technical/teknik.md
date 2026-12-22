@@ -26,7 +26,7 @@ Choose technology against the [performance requirements](../product/gereksinimle
 
 ## Initial measurement
 
-The same interface draft was opened on the development laptop on 2026-12-22. Memory is the proportional share across all processes. WebKitGTK used a small Python window, so Tauri itself remains unmeasured.
+The same interface draft was opened on the development laptop on 2026-12-22. Memory is the proportional share across all processes. WebKitGTK used a small Python window. [Trial 01](../../experiments/01-shell/README.md) later measured Tauri and met the opening and memory targets.
 
 | Measure | Electron 45.8.2 | WebKitGTK 2.52 |
 |---|---|---|
@@ -37,4 +37,4 @@ The same interface draft was opened on the development laptop on 2026-12-22. Mem
 
 ## Required validation
 
-Test Tauri memory and startup, terminal throughput, visual editing comfort, input latency, Playground isolation and a conversation with 10,000 messages. Repeat on an integrated and a dedicated GPU.
+Test visual editing comfort, scrolling smoothness on mains power and Playground isolation. Repeat the shell measurements after React, a provider session and a project index are added.

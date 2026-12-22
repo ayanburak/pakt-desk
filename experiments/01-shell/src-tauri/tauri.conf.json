@@ -1,0 +1,12 @@
+{
+  "productName": "shell-trial",
+  "version": "0.0.1",
+  "identifier": "dev.trial.shell",
+  "build": { "frontendDist": "../dist", "beforeBuildCommand": "npm run ui" },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [{ "title": "Deneme", "width": 1440, "height": 860 }],
+    "security": { "csp": "default-src 'self' ipc: http://ipc.localhost; style-src 'self' 'unsafe-inline'; img-src 'self' data:" }
+  },
+  "bundle": { "active": true, "targets": ["deb"], "icon": ["icons/icon.png"] }
+}
