@@ -55,7 +55,7 @@ If verification fails, keep existing processes and return control to the user. P
 | Starting | Ready, failed |
 | Ready | Working, ended |
 | Working | Ready, awaiting approval, awaiting quota, handing off, interrupted, failed |
-| Awaiting approval | Working, interrupted |
+| Awaiting approval | Working, interrupted, failed |
 | Awaiting quota | Working, handing off, ended |
 | Handing off | Working, interrupted |
 | Interrupted | Working, ended |

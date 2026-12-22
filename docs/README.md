@@ -58,6 +58,7 @@ Status — **Draft**
 | [Stages and gates](production/asamalar.md) | Current stage, exit conditions and gate decisions | Approved |
 | [Concept gate](production/kapilar/01-konsept.md) | Evidence and decision to begin the prototype | Final |
 | [Prototype gate](production/kapilar/02-prototip.md) | Trial results and decision to begin the walking skeleton | Final |
+| [Design and proof gate](production/kapilar/03-tasarim-ve-kanit.md) | Evidence from the first two milestones and the decision to begin construction | Awaiting decision |
 | [Roadmap](production/yol-haritasi.md) | Milestones and prototype questions | Draft |
 | [Work tracking](production/pano.md) | Board, readiness, completion and priorities | Approved |
 | [Risk register](production/riskler.md) | Current risks, responses and early signs | Updated continuously |
