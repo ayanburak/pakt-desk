@@ -44,4 +44,4 @@ M1 was completed on 2026-12-22 after the owner tried the window. It took a littl
 
 M2 was completed on the same date after the owner tried the window. Building it took about half an hour. Documents can be edited as formatted text or source, saved without touching other lines and compared when an agent changed them meanwhile. Selected text can go to the lead agent or to a side question.
 
-Automated tests cover both milestones with a stand-in, and short live sessions confirmed them with Codex 0.177.4. The [design and proof gate](kapilar/03-tasarim-ve-kanit.md) waits for the owner's decision, and M3 comes after it.
+Automated tests cover both milestones with a stand-in, and short live sessions confirmed them with Codex 0.177.4. The [design and proof gate](kapilar/03-tasarim-ve-kanit.md) was approved on the same date, and M3 began.

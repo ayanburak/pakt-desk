@@ -1,6 +1,6 @@
 # Technical foundation
 
-Status — **Draft**
+Status — **Approved**
 
 ## Principles
 

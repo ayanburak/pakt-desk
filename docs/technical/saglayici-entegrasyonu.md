@@ -1,6 +1,6 @@
 # AI integration and MCP
 
-Status — **Draft**
+Status — **Approved**
 
 ## Principles
 

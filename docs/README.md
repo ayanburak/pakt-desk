@@ -42,13 +42,13 @@ Status — **Draft**
 
 | Document | Covers | Status |
 |---|---|---|
-| [Technical foundation](technical/teknik.md) | Languages, frameworks, storage, packages and validation | Draft |
-| [System architecture](technical/mimari.md) | Processes, layers, subsystems, failures and extension points | Draft |
-| [Main flows and lifecycle](technical/akis.md) | Startup, messages, handoff, states and recovery | Draft |
-| [AI integration and MCP](technical/saglayici-entegrasyonu.md) | Provider adapters, provider rules and MCP tools | Draft |
-| [Data model and storage](technical/veri.md) | Ownership, storage, identity and migration | Draft |
-| [Subsystem contracts](technical/arayuzler.md) | Contracts, events, errors and versioning | Draft |
-| [Repository structure and naming](technical/klasor.md) | Directories, dependency checks and naming | Draft |
+| [Technical foundation](technical/teknik.md) | Languages, frameworks, storage, packages and validation | Approved |
+| [System architecture](technical/mimari.md) | Processes, layers, subsystems, failures and extension points | Approved |
+| [Main flows and lifecycle](technical/akis.md) | Startup, messages, handoff, states and recovery | Approved |
+| [AI integration and MCP](technical/saglayici-entegrasyonu.md) | Provider adapters, provider rules and MCP tools | Approved |
+| [Data model and storage](technical/veri.md) | Ownership, storage, identity and migration | Approved |
+| [Subsystem contracts](technical/arayuzler.md) | Contracts, events, errors and versioning | Approved |
+| [Repository structure and naming](technical/klasor.md) | Directories, dependency checks and naming | Approved |
 
 ## Production
 
@@ -58,7 +58,7 @@ Status — **Draft**
 | [Stages and gates](production/asamalar.md) | Current stage, exit conditions and gate decisions | Approved |
 | [Concept gate](production/kapilar/01-konsept.md) | Evidence and decision to begin the prototype | Final |
 | [Prototype gate](production/kapilar/02-prototip.md) | Trial results and decision to begin the walking skeleton | Final |
-| [Design and proof gate](production/kapilar/03-tasarim-ve-kanit.md) | Evidence from the first two milestones and the decision to begin construction | Awaiting decision |
+| [Design and proof gate](production/kapilar/03-tasarim-ve-kanit.md) | Evidence from the first two milestones and the decision to begin construction | Final |
 | [Roadmap](production/yol-haritasi.md) | Milestones and prototype questions | Draft |
 | [Work tracking](production/pano.md) | Board, readiness, completion and priorities | Approved |
 | [Risk register](production/riskler.md) | Current risks, responses and early signs | Updated continuously |

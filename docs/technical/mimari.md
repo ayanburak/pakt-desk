@@ -1,6 +1,6 @@
 # System architecture
 
-Status — **Draft**
+Status — **Approved**
 
 ## Principles
 

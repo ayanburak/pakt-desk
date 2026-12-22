@@ -1,6 +1,6 @@
 # Data model and storage
 
-Status — **Draft**
+Status — **Approved**
 
 ## Decisions
 

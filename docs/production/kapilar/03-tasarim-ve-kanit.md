@@ -1,10 +1,10 @@
 # Gate report: design and proof
 
-Status — **Awaiting the owner's decision**
+Status — **Final**
 
 Date — 2026-12-22
 
-Decision — **Open**
+Decision — **Proceed**, by the project owner
 
 ## Exit conditions
 
@@ -13,7 +13,7 @@ Decision — **Open**
 | Prototype questions have measured answers | [Prototype gate](02-prototip.md) | Met |
 | The walking skeleton works | Automated checks, live sessions with Codex and the owner's trial on 2026-12-22 | Met |
 | The vertical slice works | Automated checks, live sessions with Codex and the owner's trial on 2026-12-22 | Met |
-| Technical documents are approved | Seven documents in [technical design](../../README.md#technical-design) | Waiting for the owner |
+| Technical documents are approved | Seven documents in [technical design](../../README.md#technical-design) | Met, approved on 2026-12-22 |
 
 Approval covers the decisions in the technical documents. Much of what they describe belongs to later milestones and has no code yet, including the terminal, MCP, Git, quota handling and agent handoff.
 
@@ -49,4 +49,4 @@ M1 took a little over an hour. M2 took about half an hour to build, followed by 
 
 ## Recommendation
 
-**Proceed** to construction after the technical documents are approved. No open item blocks the next milestone. Measure memory with an open document at the start of M3, because the editor uses the remaining margin.
+**Proceed** to construction. No open item blocks the next milestone. Measure memory with an open document at the start of M3, because the editor uses the remaining margin.

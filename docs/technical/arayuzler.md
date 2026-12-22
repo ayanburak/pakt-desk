@@ -1,6 +1,6 @@
 # Subsystem contracts
 
-Status — **Draft**
+Status — **Approved**
 
 ## Decisions
 

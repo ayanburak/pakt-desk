@@ -1,6 +1,6 @@
 # Repository structure and naming
 
-Status — **Draft**
+Status — **Approved**
 
 ## Decisions
 

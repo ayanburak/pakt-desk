@@ -1,6 +1,6 @@
 # Main flows and lifecycle
 
-Status — **Draft**
+Status — **Approved**
 
 ## Decisions
 
