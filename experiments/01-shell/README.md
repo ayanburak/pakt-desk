@@ -6,7 +6,7 @@ Can a Tauri window hold a document, a long conversation and a terminal within th
 
 ## Result
 
-Yes on the development laptop. It ran on battery in power saver mode, so these are slow conditions. Scrolling smoothness is the open point.
+Yes on the development laptop. It ran on battery in power saver mode, so these are slow conditions. The owner tried the window on the same day and accepted the writing comfort and scrolling.
 
 | Measure | Target | Result |
 |---|---|---|
@@ -33,7 +33,7 @@ Memory is the proportional share across all processes. The typing figures exclud
 
 - Frames arrived every 28 ms at a nearly constant rate. The cause was not found, and power saver mode may limit it. Repeat this on mains power.
 - The opening has little room left. The product must open its window before loading the project and terminal.
-- The editor's behavior was checked in Chromium. Writing comfort in the Tauri window needs a person.
+- The editor's behavior was checked automatically in Chromium and by the owner in the Tauri window.
 - Images, footnotes and mathematics are still shown as source.
 - Other distributions were not tested.
 

@@ -37,4 +37,4 @@ The same interface draft was opened on the development laptop on 2026-12-22. Mem
 
 ## Required validation
 
-Test visual editing comfort, scrolling smoothness on mains power and Playground isolation. Repeat the shell measurements after React, a provider session and a project index are added.
+Test Playground isolation. Measure scrolling again on mains power. Repeat the shell measurements after React, a provider session and a project index are added.
