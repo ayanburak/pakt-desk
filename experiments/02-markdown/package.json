@@ -1,0 +1,15 @@
+{
+  "name": "markdown-trial",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "markdown-it": "15.2.0",
+    "prosemirror-markdown": "1.14.3",
+    "remark-frontmatter": "5.0.0",
+    "remark-gfm": "4.0.1",
+    "remark-math": "6.0.0",
+    "remark-parse": "11.0.0",
+    "remark-stringify": "11.0.0",
+    "unified": "11.0.5"
+  }
+}

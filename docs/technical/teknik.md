@@ -15,7 +15,7 @@ Choose technology against the [performance requirements](../product/gereksinimle
 | 3 | Interface | Use strict TypeScript and React. | Contributors know React widely and the main editor and terminal libraries work with it. | Delegated |
 | 4 | Shared types | Generate TypeScript types from the Rust definitions. | Manual copies would drift apart. | Delegated |
 | 5 | Code editor | Use CodeMirror 6 for code and Markdown source. | It supports large files and loads features separately. | Delegated |
-| 6 | Visual Markdown | Select the visual editor through a prototype that preserves untouched source text exactly. | Reformatting a whole file after a small edit would pollute changes. | Delegated |
+| 6 | Visual Markdown | Use CodeMirror 6 for visual editing as well, show formatting over the source and save each edit as a small source change. | [Trial 02](../../experiments/02-markdown/README.md) found that rewriting documents changes untouched text. | Delegated |
 | 7 | Terminal | Use xterm.js with pseudo-terminals owned by the core. | A terminal must survive an interface restart. | Delegated |
 | 8 | Database | Use SQLite and its full-text index. | It works offline without a database server. | Delegated |
 | 9 | Git | Run the user's installed Git executable. | Existing configuration, hooks and credentials keep working. | Delegated |
@@ -37,4 +37,4 @@ The same interface draft was opened on the development laptop on 2026-12-22. Mem
 
 ## Required validation
 
-Test Tauri memory and startup, terminal throughput, visual Markdown fidelity, input latency, Playground isolation and a conversation with 10,000 messages. Repeat on an integrated and a dedicated GPU.
+Test Tauri memory and startup, terminal throughput, visual editing comfort, input latency, Playground isolation and a conversation with 10,000 messages. Repeat on an integrated and a dedicated GPU.
