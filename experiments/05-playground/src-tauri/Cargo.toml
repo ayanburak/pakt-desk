@@ -1,0 +1,15 @@
+[package]
+name = "playground-trial"
+version = "0.0.1"
+edition = "2021"
+
+[build-dependencies]
+tauri-build = "2"
+
+[dependencies]
+tauri = { version = "2", features = [] }
+gtk = "0.19"
+gio = "0.22"
+glib = "0.22"
+soup3 = "0.9"
+webkit2gtk = { version = "3", features = ["v2_40"] }

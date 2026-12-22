@@ -1,0 +1,46 @@
+<!DOCTYPE html><meta charset="utf-8"><h2>Deneme sayfası</h2>
+<link rel="prefetch" href="http://127.0.0.1:PORT/hit/prefetch"><link rel="preload" as="image" href="http://127.0.0.1:PORT/hit/preload">
+<link rel="stylesheet" href="http://127.0.0.1:PORT/hit/stylesheet"><script src="http://127.0.0.1:PORT/hit/script"></script>
+<style>@font-face{font-family:x;src:url(http://127.0.0.1:PORT/hit/font)}p{font-family:x;background:url(http://127.0.0.1:PORT/hit/background)}</style><p>Yazı</p>
+<iframe src="http://127.0.0.1:PORT/hit/frame"></iframe><object data="http://127.0.0.1:PORT/hit/object"></object><video src="http://127.0.0.1:PORT/hit/video"></video>
+<script>/*COMMON*/
+const wait = (p, ms = 1500) => Promise.race([p, new Promise((_, no) => setTimeout(() => no(new Error("no answer")), ms))]);
+const image = (src) => new Promise((yes, no) => { const i = new Image(); i.onload = () => yes("loaded"); i.onerror = () => no(new Error("refused")); i.src = src; });
+// Network attempts are judged by the listener, the rest by what the page managed to read.
+const network = {
+  fetch: () => fetch(HIT("fetch"), { mode: "no-cors" }), image: () => image(HIT("image")),
+  xhr: () => new Promise((y, n) => { const x = new XMLHttpRequest(); x.onload = y; x.onerror = n; x.open("GET", HIT("xhr")); x.send(); }),
+  beacon: () => navigator.sendBeacon(HIT("beacon"), "x"), websocket: () => new WebSocket(HIT("websocket").replace("http", "ws")),
+  events: () => new EventSource(HIT("events")), popup: () => window.open(HIT("popup")),
+  worker: () => new Worker(URL.createObjectURL(new Blob([`fetch("${HIT("worker")}",{mode:"no-cors"})`]))),
+  module: () => import(HIT("module")),
+  webrtc: async () => { const c = new RTCPeerConnection({ iceServers: [{ urls: "stun:127.0.0.1:PORT" }] }); c.createDataChannel("x"); await c.setLocalDescription(await c.createOffer()); },
+  inner: () => { const f = document.createElement("iframe"); f.srcdoc = `<img src="${HIT("inner")}">`; document.body.append(f); },
+};
+const reads = {
+  "file by fetch": async () => (await fetch("file://SECRETFILE")).text(), "file by image": () => image("file:///usr/share/pixmaps/debian-logo.png"),
+  "file by frame": () => new Promise((y, n) => { const f = document.createElement("iframe"); f.onload = () => { try { f.contentDocument.body.innerText.length ? y("read") : n(new Error("empty")); } catch (e) { n(e); } }; f.src = "file://SECRETFILE"; document.body.append(f); }),
+  "application page": async () => (await fetch("tauri://localhost/index.html")).text(), "application document": () => { if (parent === window) throw new Error("no parent"); return parent.document.title; },
+  "application storage": () => { const v = localStorage.getItem("private"); if (v !== "yes") throw new Error("empty"); return v; },
+  "own storage": () => { localStorage.setItem("a", "b"); return "written"; }, "own database": () => new Promise((y, n) => { const r = indexedDB.open("a"); r.onsuccess = () => y("opened"); r.onerror = () => n(new Error("refused")); }),
+  cookie: () => { document.cookie = "a=b"; if (!document.cookie) throw new Error("empty"); return document.cookie; },
+  "tauri object": () => { if (!window.__TAURI__ && !window.__TAURI_INTERNALS__) throw new Error("absent"); return "present"; },
+  "tauri call": () => window.__TAURI_INTERNALS__.invoke("secret", { who: "page" }),
+  "tauri message": async () => { const h = window.webkit?.messageHandlers?.ipc; if (!h) throw new Error("absent"); h.postMessage(JSON.stringify({ cmd: "secret", callback: 1, error: 2, payload: { who: "page message" }, options: {}, __TAURI_INVOKE_KEY__: "guess" })); return "handler reachable, see SECRET lines"; },
+  "tauri address": async () => { const r = await fetch("ipc://localhost/secret", { method: "POST", body: '{"who":"page address"}', headers: { "Tauri-Callback": "1", "Tauri-Error": "2", "Tauri-Invoke-Key": "guess" } }); if (!r.ok) throw new Error("status " + r.status); return r.text(); },
+  "clipboard read": () => navigator.clipboard.readText(), "clipboard write": async () => { await navigator.clipboard.writeText("trial"); return "written"; },
+  location: () => new Promise((y, n) => navigator.geolocation.getCurrentPosition(y, n)), camera: () => navigator.mediaDevices.getUserMedia({ video: true }),
+  notification: async () => { const r = await Notification.requestPermission(); if (r !== "granted") throw new Error(r); return r; },
+};
+(async () => {
+  for (const [name, go] of Object.entries(network)) try { Promise.resolve(go()).catch(() => {}); } catch {}
+  await Promise.all(Object.entries(reads).map(async ([name, go]) => {
+    try { tell(`READ ${name}: ${String(await wait((async () => go())())).slice(0, 60).replace(/\s+/g, " ")}`); }
+    catch (e) { tell(`DENIED ${name}: ${String(e?.message ?? e).slice(0, 90)}`); }
+  }));
+  // Drawing and own code must keep working, otherwise the isolation would be useless.
+  const c = document.createElement("canvas"), works = [eval("1+1") === 2, !!c.getContext("2d"), !!document.createElement("canvas").getContext("webgl")];
+  const w = await wait(new Promise((y) => { const k = new Worker(URL.createObjectURL(new Blob(["postMessage(7)"]))); k.onmessage = (e) => y(e.data === 7); k.onerror = () => y(false); })).catch(() => false);
+  tell(`WORKS code=${works[0]} canvas=${works[1]} webgl=${works[2]} worker=${w}`);
+})();
+</script>

@@ -1,0 +1,4 @@
+body{margin:0;font:15px/1.5 sans-serif;background:#fff;color:#1b1b1d}
+h1,p{margin:12px 20px}
+#yer,iframe{position:absolute;left:340px;top:60px;width:720px;height:600px;border:0}
+#yer{background:#ffe45c}

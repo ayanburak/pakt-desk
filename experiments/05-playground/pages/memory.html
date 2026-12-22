@@ -1,0 +1,2 @@
+<!DOCTYPE html><script>/*COMMON*/
+const all = []; let n = 0; const id = setInterval(() => { all.push(new Uint8Array(50 << 20).fill(7)); tell(`MEMORY ${++n * 50}MB`); if (n === 16) clearInterval(id); }, 150);</script>

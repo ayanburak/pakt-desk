@@ -1,0 +1,3 @@
+<!DOCTYPE html><h2>Dönen sayfa</h2><script>/*COMMON*/
+let f = 0, t = 0; const d = () => { f++; requestAnimationFrame(d); }; d(); setInterval(() => t++, 10);
+setInterval(() => { tell(`SPIN frames=${f} timers=${t} hidden=${document.hidden}`); f = t = 0; }, 1000);</script>

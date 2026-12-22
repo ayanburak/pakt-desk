@@ -23,6 +23,7 @@ Choose technology against the [performance requirements](../product/gereksinimle
 | 11 | Versions | Commit lock files and update dependencies in separate reviewed changes. | Builds stay repeatable and regressions traceable. | Delegated |
 | 12 | Linux packages | Publish a Debian package and an AppImage first. | One integrates with Ubuntu and the other runs without installation. | Delegated |
 | 13 | Fallback | Reconsider the shell if terminal, Markdown or rendering tests fail on WebKitGTK. | The web interface can largely move to another shell. | Delegated |
+| 14 | Playground isolation | Run executable content in a separate web view with its own rules, processes and memory limit. | [Trial 05](../../experiments/05-playground/README.md) showed that a stuck page freezes the application when it shares its web view. | Delegated |
 
 ## Initial measurement
 
@@ -37,4 +38,4 @@ The same interface draft was opened on the development laptop on 2026-12-22. Mem
 
 ## Required validation
 
-Test Playground isolation. Measure scrolling again on mains power. Repeat the shell measurements after React, a provider session and a project index are added.
+Measure scrolling again on mains power. Repeat the shell measurements after React, a provider session and a project index are added.
