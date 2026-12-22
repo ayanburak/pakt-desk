@@ -1,7 +1,7 @@
 {
-  "productName": "workspace-dev",
+  "productName": "Pakt Desk",
   "version": "0.1.0",
-  "identifier": "workspace-dev",
+  "identifier": "desk",
   "build": {
     "frontendDist": "../../dist",
     "devUrl": "http://localhost:5173",
@@ -9,7 +9,7 @@
     "beforeBuildCommand": "npm run build"
   },
   "app": {
-    "windows": [{ "title": "Workspace", "width": 1280, "height": 820, "minWidth": 480, "minHeight": 400 }],
+    "windows": [{ "title": "Pakt Desk", "width": 1280, "height": 820, "minWidth": 480, "minHeight": 400 }],
     "security": {
       "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:",
       "devCsp": null
@@ -19,6 +19,6 @@
     "active": true,
     "targets": ["deb"],
     "icon": ["icons/icon.png"],
-    "linux": { "deb": { "files": { "/usr/bin/workspace-core": "../../target/release/workspace-core" } } }
+    "linux": { "deb": { "files": { "/usr/bin/desk-core": "../../target/release/desk-core" } } }
   }
 }

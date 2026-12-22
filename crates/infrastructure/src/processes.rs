@@ -15,7 +15,7 @@ use std::time::Duration;
 use tokio::time::sleep;
 
 /// Name of the environment variable that carries the session ID into every command.
-pub const TAG: &str = "WORKSPACE_SESSION";
+pub const TAG: &str = "DESK_SESSION";
 
 const STEPS: u32 = 30;
 const STEP: Duration = Duration::from_millis(100);

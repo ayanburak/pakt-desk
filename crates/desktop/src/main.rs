@@ -25,7 +25,7 @@ use tauri::State;
 use tauri::ipc::Channel;
 use tokio::sync::Mutex;
 
-const CORE: &str = "workspace-core";
+const CORE: &str = "desk-core";
 const BATCH: usize = 256;
 
 // Drawing without the graphics card saves memory and scrolls equally well.

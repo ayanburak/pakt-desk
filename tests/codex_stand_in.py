@@ -3,7 +3,7 @@
 file: tests/codex_stand_in.py
 importable: no
 
-Set WORKSPACE_CODEX to its path and the core uses it in place of Codex. The first word of a
+Set DESK_CODEX to its path and the core uses it in place of Codex. The first word of a
 message chooses what happens. stream sends an answer in parts, run starts a shell command, quota
 fails as an exhausted account, folder names
 its working folder and its permissions, die ends the tool, silent never answers and anything else is echoed.

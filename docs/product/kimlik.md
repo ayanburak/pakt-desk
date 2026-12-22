@@ -4,7 +4,8 @@ Status — **Draft**
 
 | ID | Topic | Decision | Rationale |
 |---|---|---|---|
-| 2 | Naming | Use the project codename as the initial public name. | A permanent brand can wait until the product takes shape. |
+| 1 | Name | Call the product Pakt Desk and use `pakt-desk` for the package and the repository. | The name ties the product to the Pakt family and says where the work happens. |
+| 2 | Short name | Use `desk` for the command, folders, settings and code. | The full name is too long to type and repeat in code. |
 | 3 | Category | Build an AI workspace. | A workspace accommodates document research and software projects alike. |
 | 4 | Audience | Prioritize individuals who work extensively with AI. | Their daily work depends on keeping documents, decisions and agent sessions organized. |
 | 5 | Platforms | Design for multiple platforms and release on Linux first, followed by Windows and macOS. | Linux provides the initial environment for daily testing. |

@@ -2,6 +2,10 @@
 
 Status — **Draft**
 
+## 2026-12-23 — Product name
+
+[Identity decision 2](../product/kimlik.md) planned to publish under a codename and choose a permanent brand later. The project owner chose Pakt Desk as the product name, with `desk` as the short name in code. No codename is needed.
+
 ## 2026-12-22 — Public repository
 
 [Work tracking decision 1](pano.md) required the public repository and board before M1. The product still has no name and the repository needs one, so the project owner moved both to the moment a name is chosen. M1 was tracked in the roadmap.

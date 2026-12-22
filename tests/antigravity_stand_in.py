@@ -3,7 +3,7 @@
 file: tests/antigravity_stand_in.py
 importable: no
 
-Set WORKSPACE_ANTIGRAVITY to its path and the core uses it in place of Antigravity. run starts a
+Set DESK_ANTIGRAVITY to its path and the core uses it in place of Antigravity. run starts a
 shell command, tools names its folder and extra instructions, silent never answers and anything
 else is echoed.
 

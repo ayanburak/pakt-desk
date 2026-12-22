@@ -3,15 +3,15 @@
 //!
 //! description: The application identity and the folders derived from it.
 
-// TODO: APP_ID is a placeholder until the product has a name. The identifier in tauri.conf.json
-// repeats it because the packager reads only that file, a test in the desktop crate compares both.
+// The identifier in tauri.conf.json repeats APP_ID because the packager reads only that file, a test
+// in the desktop crate compares both.
 
 use std::env;
 use std::io;
 use std::path::PathBuf;
 
 /// Name of every folder the application owns.
-pub const APP_ID: &str = "workspace-dev";
+pub const APP_ID: &str = "desk";
 
 /// Folders of the application on Linux.
 #[derive(Debug, Clone)]

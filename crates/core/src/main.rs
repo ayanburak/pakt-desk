@@ -2,7 +2,7 @@
 //! importable: no
 //!
 //! A client starts it when no core answers. It leaves on its own once nobody needs it.
-//! WORKSPACE_CODEX, WORKSPACE_CLAUDE and WORKSPACE_ANTIGRAVITY replace the program of a tool,
+//! DESK_CODEX, DESK_CLAUDE and DESK_ANTIGRAVITY replace the program of a tool,
 //! which tests use to run a stand-in.
 //!
 //! description: Connects the subsystems and runs the core process.
@@ -49,9 +49,9 @@ async fn run(places: Locations) -> Result<(), Box<dyn Error>> {
     let storage = Arc::new(Storage::open(&places.data)?);
     let program = |variable: &str, name: &str| std::env::var(variable).unwrap_or_else(|_| name.into());
     let adapters: Adapters = HashMap::from([
-        (Tool::Codex, Arc::new(Codex::new(program("WORKSPACE_CODEX", "codex"), vec!["app-server".into()])) as _),
-        (Tool::Claude, Arc::new(Claude::new(program("WORKSPACE_CLAUDE", "claude"))) as _),
-        (Tool::Antigravity, Arc::new(Antigravity::new(program("WORKSPACE_ANTIGRAVITY", "agy"))) as _),
+        (Tool::Codex, Arc::new(Codex::new(program("DESK_CODEX", "codex"), vec!["app-server".into()])) as _),
+        (Tool::Claude, Arc::new(Claude::new(program("DESK_CLAUDE", "claude"))) as _),
+        (Tool::Antigravity, Arc::new(Antigravity::new(program("DESK_ANTIGRAVITY", "agy"))) as _),
     ]);
     let workspace = Arc::new(Workspace::new(storage.clone()));
     let aside = places.aside().display().to_string();
@@ -80,7 +80,7 @@ fn log(folder: &Path) -> std::io::Result<()> {
         fs::rename(&path, folder.join("core.previous.log"))?;
     }
     let file = OpenOptions::new().create(true).append(true).mode(0o600).open(path)?;
-    let filter = EnvFilter::try_from_env("WORKSPACE_LOG").unwrap_or_else(|_| EnvFilter::new("info"));
+    let filter = EnvFilter::try_from_env("DESK_LOG").unwrap_or_else(|_| EnvFilter::new("info"));
     tracing_subscriber::fmt().with_env_filter(filter).with_ansi(false).with_writer(file).init();
     Ok(())
 }

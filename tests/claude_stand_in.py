@@ -3,7 +3,7 @@
 file: tests/claude_stand_in.py
 importable: no
 
-Set WORKSPACE_CLAUDE to its path and the core uses it in place of Claude Code. run starts a shell
+Set DESK_CLAUDE to its path and the core uses it in place of Claude Code. run starts a shell
 command, tools names the options it was started with, silent never answers and anything else is echoed.
 
 description: Plays the streaming interface of Claude Code without an account, a model or a network.

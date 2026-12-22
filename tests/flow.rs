@@ -54,13 +54,13 @@ impl Home {
     }
 
     fn command(&self) -> Command {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_workspace-core"));
+        let mut command = Command::new(env!("CARGO_BIN_EXE_desk-core"));
         let at = |name: &str| self.folder.path().join(name);
         command.env("HOME", self.folder.path()).env("XDG_DATA_HOME", at("data")).env("XDG_STATE_HOME", at("state")).env("XDG_RUNTIME_DIR", at("run"));
         command.env_remove("CLAUDE_CONFIG_DIR");
         for tool in ["codex", "claude", "antigravity"] {
             let program = format!("{}/../../tests/{tool}_stand_in.py", env!("CARGO_MANIFEST_DIR"));
-            command.env(format!("WORKSPACE_{}", tool.to_uppercase()), program);
+            command.env(format!("DESK_{}", tool.to_uppercase()), program);
         }
         command
     }
@@ -577,7 +577,7 @@ async fn side_questions_of_every_tool_stay_in_their_own_folder() {
 #[tokio::test]
 async fn a_missing_tool_is_shown_openly() {
     let mut home = Home::new();
-    home.core = Some(home.command().env("WORKSPACE_CODEX", "/nowhere/codex").spawn().unwrap());
+    home.core = Some(home.command().env("DESK_CODEX", "/nowhere/codex").spawn().unwrap());
     let window = home.window().await;
     let Response::Tools { tools } = window.ask(Request::ListTools).await else { panic!() };
     let versions: Vec<_> = tools.iter().map(|t| (t.tool, t.version.as_deref())).collect();

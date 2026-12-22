@@ -91,14 +91,14 @@ def window(folder):
         display = os.path.join(os.environ.get("XDG_RUNTIME_DIR", ""), os.environ.get("WAYLAND_DISPLAY", "wayland-0"))
         mark = f"{os.getpid()}-{time.time()}"
         env = {**os.environ, "HOME": home, "XDG_DATA_HOME": home + "/data", "XDG_STATE_HOME": home + "/state", "XDG_CACHE_HOME": home + "/cache",
-               "XDG_CONFIG_HOME": home + "/config", "XDG_RUNTIME_DIR": home + "/run", "WAYLAND_DISPLAY": display, "WORKSPACE_LOG": "debug",
-               "WORKSPACE_CODEX": str(ROOT / "tests" / "codex_stand_in.py"), "WORKSPACE_MEASURE": mark}
+               "XDG_CONFIG_HOME": home + "/config", "XDG_RUNTIME_DIR": home + "/run", "WAYLAND_DISPLAY": display, "DESK_LOG": "debug",
+               "DESK_CODEX": str(ROOT / "tests" / "codex_stand_in.py"), "DESK_MEASURE": mark}
 
         def start():
-            return subprocess.Popen([folder / "workspace-desktop", home + "/project"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return subprocess.Popen([folder / "desk", home + "/project"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
         def folders():
-            return list(family(f"WORKSPACE_MEASURE={mark}".encode()))
+            return list(family(f"DESK_MEASURE={mark}".encode()))
 
         process = []
         try:
@@ -118,7 +118,7 @@ def opening(number):
     with window(RELEASE) as (home, start, folders):
         began = time.time()
         start()
-        log = home / "state" / "workspace-dev" / "core.log"
+        log = home / "state" / "desk" / "core.log"
         while not (shown := opened(log)) and time.time() < began + 15:
             time.sleep(0.05)
         time.sleep(3)
@@ -145,7 +145,7 @@ def build():
     config = {"build": {"frontendDist": str(page), "beforeBuildCommand": ""}}
     subprocess.run(["npx", "tauri", "build", "--no-bundle", "--config", json.dumps(config)], cwd=ROOT, check=True,
                    env={**os.environ, "CARGO_TARGET_DIR": str(MEASURE)}, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    shutil.copy2(RELEASE / "workspace-core", MEASURE / "release" / "workspace-core")
+    shutil.copy2(RELEASE / "desk-core", MEASURE / "release" / "desk-core")
 
 
 # The page leaves its results in the storage of the web engine, which is a small database.

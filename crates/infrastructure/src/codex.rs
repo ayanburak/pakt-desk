@@ -60,7 +60,7 @@ impl Codex {
             None => command.env_remove(TAG),
         };
         let (wire, inbox) = Wire::start(command)?;
-        let client = json!({ "name": "workspace", "title": "Workspace", "version": env!("CARGO_PKG_VERSION") });
+        let client = json!({ "name": "desk", "title": "Pakt Desk", "version": env!("CARGO_PKG_VERSION") });
         wire.call("initialize", json!({ "clientInfo": client, "capabilities": null }), START).await?;
         wire.send(json!({ "method": "initialized" })).await?;
         Ok((wire, inbox))
