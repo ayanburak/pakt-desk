@@ -13,6 +13,8 @@ Status — **Draft**
 | 5 | Uncertain outcome | Never automatically repeat a command whose outcome is unknown. | Repetition can cause duplicate changes. | Delegated |
 | 6 | Shutdown | Stop accepting work, save checkpoints, close processes in order and report survivors. | Exit should leave no hidden process. | Delegated |
 | 7 | Job identity | Identify a process by its ID and start time, and report it as lost when it disappears without an exit code. | Systems reuse process IDs and an absent process may not have succeeded. | Delegated |
+| 8 | Lost acknowledgement | Send each message with its own ID and look for that ID in the provider history after a crash. | The history shows whether the message arrived without sending it again. | Delegated |
+| 9 | Idle agent | End an idle agent when no client is connected and resume it with the next message. | An unused agent should not hold memory. | Delegated |
 
 ## Startup
 

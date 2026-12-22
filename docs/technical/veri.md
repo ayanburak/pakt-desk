@@ -16,6 +16,9 @@ Status — **Draft**
 | 8 | Migration | Back up before migrating and refuse to write data created by a newer format. | An older version could otherwise damage newer data. | Delegated |
 | 9 | Integrity | Use transactions for related changes and check a database that closed unexpectedly. | Partial records can break session recovery. | Delegated |
 | 10 | Export | Export records as documented JSON alongside original files. | Other tools can read exported data. | Delegated |
+| 11 | Conversation steps | Store messages, commands, approvals and their outcomes, and read answers and command output from the provider history. | This applies [chat decision 21](../product/sohbet.md) without a second copy of the conversation. | Delegated |
+
+Codex keeps no output for an interrupted command, so that output is gone after a core restart.
 
 ## Ownership
 

@@ -22,18 +22,19 @@ crates/
 ├── domain/           rules and entities
 ├── application/      use cases and contracts
 ├── infrastructure/   storage, providers and platform services
-├── core/             process startup and composition
-├── client/           shared local connection
+├── core/             process startup, composition and the local socket
+├── client/           published contract and shared local connection
 ├── desktop/          Tauri shell
 └── command/          terminal command and MCP bridge
 ui/
+├── app/              window composition and styles
 ├── features/         interface features
 ├── shared/           shared components and design roles
 └── translations/     Turkish and English text
 tests/                integration and end-to-end tests
 experiments/          numbered technical trials
-tools/                development and release scripts
+tools/                checks, measurements and release scripts
 docs/                 project documentation
 ```
 
-Create each directory when its first real file is ready. Experiments and tools stay outside release packages.
+The walking skeleton created every directory except `crates/command/`. Create each directory when its first real file is ready. `tools/check.py` enforces the dependency and import rules. Experiments and tools stay outside release packages.

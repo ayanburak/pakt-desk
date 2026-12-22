@@ -1,0 +1,254 @@
+//! file: crates/infrastructure/src/storage.rs
+//! importable: yes
+//!
+//! One database lists the projects. Every project keeps its sessions in a database of its own,
+//! which can be moved or deleted separately.
+//!
+//! description: Stores projects, sessions and conversation steps in SQLite.
+
+// NOTE: Answers and command output are left out of the stored steps. The AI tool already keeps
+// them in its history and a second copy would double the space.
+
+use application::Failure;
+use application::contracts::{ProjectStore, SessionStore};
+use domain::{Body, Entry, EntryId, Project, ProjectId, Session, SessionId};
+use rusqlite::{Connection, OptionalExtension, Row, params};
+use serde_json::{Value, json};
+use std::collections::HashMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+// Each text raises the version by one. A released text never changes, a new one is added.
+const APPLICATION: &[&str] = &["CREATE TABLE projects (
+    id TEXT PRIMARY KEY, path TEXT NOT NULL UNIQUE, name TEXT NOT NULL, opened TEXT NOT NULL
+) STRICT;"];
+const PROJECT: &[&str] = &["CREATE TABLE sessions (
+    id TEXT PRIMARY KEY, source TEXT, title TEXT NOT NULL, state TEXT NOT NULL, approvals TEXT NOT NULL,
+    created TEXT NOT NULL, used TEXT NOT NULL
+) STRICT;
+CREATE TABLE entries (
+    seq INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, session TEXT NOT NULL REFERENCES sessions(id),
+    source TEXT, body TEXT NOT NULL, created TEXT NOT NULL
+) STRICT;
+CREATE INDEX entries_session ON entries(session, seq);"];
+// Times are stored in UTC.
+const NOW: &str = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')";
+
+type Shared = Arc<Mutex<Connection>>;
+
+/// All databases of the application below one folder.
+pub struct Storage {
+    folder: PathBuf,
+    application: Mutex<Connection>,
+    projects: Mutex<HashMap<ProjectId, Shared>>,
+}
+
+impl Storage {
+    /// Opens the storage and creates it on first use.
+    pub fn open(folder: &Path) -> Result<Self, Failure> {
+        let application = Mutex::new(open(&folder.join("application.db"), APPLICATION)?);
+        Ok(Storage { folder: folder.into(), application, projects: Mutex::default() })
+    }
+
+    fn project(&self, id: &ProjectId) -> Result<Shared, Failure> {
+        let mut projects = self.projects.lock().unwrap();
+        if let Some(found) = projects.get(id) {
+            return Ok(found.clone());
+        }
+        let opened = Arc::new(Mutex::new(open(&self.folder.join("projects").join(&id.0).join("project.db"), PROJECT)?));
+        projects.insert(id.clone(), opened.clone());
+        Ok(opened)
+    }
+}
+
+fn failed(error: impl std::fmt::Display) -> Failure {
+    Failure::safe("storage_failed", error)
+}
+
+// A leftover write-ahead log means the last run did not close the database, so its content is
+// checked before use.
+fn open(path: &Path, steps: &[&str]) -> Result<Connection, Failure> {
+    fs::create_dir_all(path.parent().unwrap_or(Path::new("."))).map_err(failed)?;
+    let unclean = path.with_extension("db-wal").exists();
+    let mut db = Connection::open(path).map_err(failed)?;
+    db.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON;").map_err(failed)?;
+    if unclean {
+        let result: String = db.query_row("PRAGMA quick_check", [], |r| r.get(0)).map_err(failed)?;
+        if result != "ok" {
+            return Err(Failure::new("storage_damaged", format!("{}: {result}", path.display())));
+        }
+    }
+    migrate(&mut db, path, steps)?;
+    Ok(db)
+}
+
+fn migrate(db: &mut Connection, path: &Path, steps: &[&str]) -> Result<(), Failure> {
+    let version: usize = db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).map_err(failed)? as usize;
+    if version > steps.len() {
+        return Err(Failure::new("storage_newer", format!("{} was written by a newer version", path.display())));
+    }
+    if version == steps.len() {
+        return Ok(());
+    }
+    if version > 0 {
+        let copy = path.with_extension(format!("v{version}.db"));
+        let _ = fs::remove_file(&copy);
+        db.execute("VACUUM INTO ?1", [copy.to_string_lossy()]).map_err(failed)?;
+    }
+    let change = db.transaction().map_err(failed)?;
+    for step in &steps[version..] {
+        change.execute_batch(step).map_err(failed)?;
+    }
+    change.pragma_update(None, "user_version", steps.len() as i64).map_err(failed)?;
+    change.commit().map_err(failed)
+}
+
+// --- Projects ---
+
+fn project(row: &Row) -> rusqlite::Result<Project> {
+    Ok(Project { id: ProjectId(row.get(0)?), path: row.get(1)?, name: row.get(2)? })
+}
+
+impl ProjectStore for Storage {
+    fn find(&self, path: &str) -> Result<Option<Project>, Failure> {
+        let db = self.application.lock().unwrap();
+        db.query_row("SELECT id, path, name FROM projects WHERE path = ?1", [path], project).optional().map_err(failed)
+    }
+
+    fn save(&self, project: &Project) -> Result<(), Failure> {
+        let text = format!("INSERT INTO projects VALUES (?1, ?2, ?3, {NOW}) ON CONFLICT(id) DO UPDATE SET path = ?2, name = ?3, opened = {NOW}");
+        self.application.lock().unwrap().execute(&text, params![project.id.0, project.path, project.name]).map(drop).map_err(failed)
+    }
+
+    fn recent(&self) -> Result<Vec<Project>, Failure> {
+        let db = self.application.lock().unwrap();
+        let mut query = db.prepare("SELECT id, path, name FROM projects ORDER BY opened DESC").map_err(failed)?;
+        query.query_map([], project).and_then(Iterator::collect).map_err(failed)
+    }
+}
+
+// --- Sessions ---
+
+// A plain variant is stored as its name.
+fn word(value: impl serde_json::value::Index + Copy, from: &Value) -> String {
+    from[value].as_str().unwrap_or_default().into()
+}
+
+impl SessionStore for Storage {
+    fn sessions(&self, project: &ProjectId) -> Result<Vec<Session>, Failure> {
+        let shared = self.project(project)?;
+        let db = shared.lock().unwrap();
+        let mut query = db.prepare("SELECT id, source, title, state, approvals FROM sessions ORDER BY used DESC").map_err(failed)?;
+        let rows = query.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get::<_, String>(3)?, r.get::<_, String>(4)?))).map_err(failed)?;
+        rows.map(|row| {
+            let (id, source, title, state, approvals) = row.map_err(failed)?;
+            Ok(Session {
+                id: SessionId(id),
+                project: project.clone(),
+                source,
+                title,
+                state: serde_json::from_value(state.into()).map_err(failed)?,
+                approvals: serde_json::from_value(approvals.into()).map_err(failed)?,
+            })
+        })
+        .collect()
+    }
+
+    fn save_session(&self, session: &Session) -> Result<(), Failure> {
+        let words = json!({ "state": session.state, "approvals": session.approvals });
+        let text = format!(
+            "INSERT INTO sessions VALUES (?1, ?2, ?3, ?4, ?5, {NOW}, {NOW}) ON CONFLICT(id) DO UPDATE SET source = ?2, title = ?3, state = ?4, used = {NOW}"
+        );
+        let shared = self.project(&session.project)?;
+        let db = shared.lock().unwrap();
+        db.execute(&text, params![session.id.0, session.source, session.title, word("state", &words), word("approvals", &words)]).map(drop).map_err(failed)
+    }
+
+    fn entries(&self, session: &Session) -> Result<Vec<Entry>, Failure> {
+        let shared = self.project(&session.project)?;
+        let db = shared.lock().unwrap();
+        let mut query = db.prepare("SELECT id, source, body FROM entries WHERE session = ?1 ORDER BY seq").map_err(failed)?;
+        let rows = query.query_map([&session.id.0], |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, String>(2)?))).map_err(failed)?;
+        rows.map(|row| {
+            let (id, source, body) = row.map_err(failed)?;
+            Ok(Entry { id: EntryId(id), source, body: serde_json::from_str(&body).map_err(failed)? })
+        })
+        .collect()
+    }
+
+    fn save_entry(&self, session: &Session, entry: &Entry) -> Result<(), Failure> {
+        let mut body = entry.body.clone();
+        match &mut body {
+            Body::Agent { text, .. } => *text = None,
+            Body::Command { output, .. } => output.clear(),
+            _ => {}
+        }
+        let body = serde_json::to_string(&body).map_err(failed)?;
+        let text = format!(
+            "INSERT INTO entries (id, session, source, body, created) VALUES (?1, ?2, ?3, ?4, {NOW}) ON CONFLICT(id) DO UPDATE SET source = ?3, body = ?4"
+        );
+        let shared = self.project(&session.project)?;
+        let db = shared.lock().unwrap();
+        db.execute(&text, params![entry.id.0, session.id.0, entry.source, body]).map(drop).map_err(failed)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use domain::{ApprovalMode, Delivery, SessionState};
+
+    fn session() -> Session {
+        Session {
+            id: SessionId("s".into()),
+            project: ProjectId("p".into()),
+            source: None,
+            title: "Merhaba".into(),
+            state: SessionState::AwaitingApproval,
+            approvals: ApprovalMode::AskFirst,
+        }
+    }
+
+    #[test]
+    fn records_survive_a_restart_in_order() {
+        let folder = tempfile::tempdir().unwrap();
+        let store = Storage::open(folder.path()).unwrap();
+        store.save_session(&session()).unwrap();
+        let mut first = Entry { id: EntryId("b".into()), source: None, body: Body::User { text: "İlk 'soru'".into(), delivery: Delivery::Pending } };
+        let second = Entry { id: EntryId("a".into()), source: Some("x".into()), body: Body::Agent { text: Some("cevap".into()), finished: true } };
+        store.save_entry(&session(), &first).unwrap();
+        store.save_entry(&session(), &second).unwrap();
+        first.body = Body::User { text: "İlk 'soru'".into(), delivery: Delivery::Delivered };
+        store.save_entry(&session(), &first).unwrap();
+        drop(store);
+        let store = Storage::open(folder.path()).unwrap();
+        assert_eq!(store.sessions(&ProjectId("p".into())).unwrap(), [session()]);
+        let read = store.entries(&session()).unwrap();
+        assert_eq!(read[0], first);
+        assert_eq!(read[1].body, Body::Agent { text: None, finished: true }, "answers stay with the tool");
+    }
+
+    #[test]
+    fn a_newer_database_is_refused_and_untouched() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("application.db");
+        open(&path, APPLICATION).unwrap().pragma_update(None, "user_version", 99).unwrap();
+        assert_eq!(Storage::open(folder.path()).err().unwrap().code, "storage_newer");
+        let version: i64 = Connection::open(&path).unwrap().query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+        assert_eq!(version, 99);
+    }
+
+    #[test]
+    fn a_migration_keeps_a_copy_and_undoes_a_failed_step() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("test.db");
+        open(&path, &["CREATE TABLE a (x TEXT);"]).unwrap().execute("INSERT INTO a VALUES ('old')", []).unwrap();
+        assert!(open(&path, &["", "CREATE TABLE b (x TEXT); nonsense;"]).is_err());
+        let db = open(&path, &["", "ALTER TABLE a ADD y TEXT;"]).unwrap();
+        assert_eq!(db.query_row("SELECT x FROM a", [], |r| r.get::<_, String>(0)).unwrap(), "old");
+        let copy = Connection::open(folder.path().join("test.v1.db")).unwrap();
+        assert!(copy.prepare("SELECT y FROM a").is_err() && copy.prepare("SELECT x FROM a").is_ok());
+        assert!(db.prepare("SELECT * FROM b").is_err());
+    }
+}

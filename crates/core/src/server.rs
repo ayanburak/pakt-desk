@@ -1,0 +1,214 @@
+//! file: crates/core/src/server.rs
+//! importable: inside the crate
+//!
+//! description: Accepts clients on the local socket and leaves when neither a client nor a task needs the core.
+
+use crate::translate::{self, out};
+use application::{Failure, Sessions, Workspace};
+use client::{CONTRACT, Call, Frame, Reply, Request, Response};
+use domain::{Decision, EntryId, ProjectId, SessionId};
+use std::collections::HashMap;
+use std::error::Error;
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::net::{UnixListener, UnixStream};
+use tokio::signal::unix::{SignalKind, signal};
+use tokio::sync::Notify;
+use tokio::sync::mpsc::{Sender, channel};
+use tokio::task::JoinHandle;
+use tokio::time::{Instant, interval};
+
+const QUEUE: usize = 1024;
+// A window that reloads or restarts finds the same core again.
+const GRACE: Duration = Duration::from_secs(5);
+const CHECK: Duration = Duration::from_secs(1);
+
+struct Shared {
+    workspace: Arc<Workspace>,
+    sessions: Arc<Sessions>,
+    clients: AtomicUsize,
+    left: Notify,
+}
+
+/// Serves clients until the core is no longer needed.
+pub async fn serve(path: &Path, workspace: Arc<Workspace>, sessions: Arc<Sessions>) -> Result<(), Box<dyn Error>> {
+    // The lock proves that no other core lives, so the file is a remainder of a crash.
+    let _ = std::fs::remove_file(path);
+    let door = UnixListener::bind(path)?;
+    let shared = Arc::new(Shared { workspace, sessions, clients: AtomicUsize::new(0), left: Notify::new() });
+    let user = rustix::process::getuid().as_raw();
+    let (mut term, mut int) = (signal(SignalKind::terminate())?, signal(SignalKind::interrupt())?);
+    let (mut clock, mut alone_since) = (interval(CHECK), Some(Instant::now()));
+    tracing::info!("the core is ready");
+    loop {
+        tokio::select! {
+            accepted = door.accept() => {
+                let (stream, _) = accepted?;
+                // The folder already keeps others out, this check covers a loosened permission.
+                if stream.peer_cred()?.uid() == user {
+                    shared.clients.fetch_add(1, Ordering::SeqCst);
+                    alone_since = None;
+                    let shared = shared.clone();
+                    tokio::spawn(async move {
+                        talk(stream, &shared).await;
+                        shared.clients.fetch_sub(1, Ordering::SeqCst);
+                        shared.left.notify_one();
+                    });
+                }
+            }
+            () = shared.left.notified() => {
+                if shared.clients.load(Ordering::SeqCst) == 0 {
+                    alone_since = Some(Instant::now());
+                }
+            }
+            _ = clock.tick(), if alone_since.is_some() => {
+                if alone_since.is_some_and(|since| since.elapsed() > GRACE) && rest(&shared) {
+                    break;
+                }
+            }
+            _ = term.recv() => break,
+            _ = int.recv() => break,
+        }
+    }
+    let _ = std::fs::remove_file(path);
+    tracing::info!("the core leaves");
+    Ok(())
+}
+
+// Closes everything that does no work. Returns true when nothing is left to do.
+fn rest(shared: &Shared) -> bool {
+    let busy = shared.sessions.rest();
+    for project in shared.workspace.opened().iter().filter(|p| !busy.contains(p)) {
+        shared.workspace.close(project);
+    }
+    busy.is_empty()
+}
+
+// --- One client ---
+
+// Requests are answered one after another. Slow work never runs inside a request, so a waiting
+// client is not held up.
+async fn talk(stream: UnixStream, shared: &Shared) {
+    let (input, mut output) = stream.into_split();
+    let (tx, mut frames) = channel::<Frame>(QUEUE);
+    let writer = tokio::spawn(async move {
+        while let Some(frame) = frames.recv().await {
+            let Ok(line) = serde_json::to_string(&frame) else { continue };
+            if output.write_all((line + "\n").as_bytes()).await.is_err() {
+                break;
+            }
+        }
+    });
+    let mut watched = HashMap::new();
+    let mut greeted = false;
+    let mut lines = BufReader::new(input).lines();
+    while let Ok(Some(line)) = lines.next_line().await {
+        let Ok(Call { id, request }) = serde_json::from_str(&line) else {
+            tracing::warn!("a client sent an unreadable request");
+            break;
+        };
+        tracing::debug!(id, kind = kind(&request), "request");
+        let answer = match request {
+            Request::Hello { contract } if contract == CONTRACT => {
+                greeted = true;
+                Ok(Response::Done)
+            }
+            Request::Hello { .. } => Err(Failure::new("contract_mismatch", format!("the running core uses contract {CONTRACT}"))),
+            _ if !greeted => Err(Failure::safe("contract_mismatch", "the first request must be hello")),
+            Request::Attach { project, session, after } => {
+                let (project, session) = (ProjectId(project), SessionId(session));
+                match shared.sessions.attach(&project, &session, after.map(translate::cursor)).await {
+                    Ok(attached) => {
+                        let reply = Response::Attached {
+                            cursor: out(attached.cursor),
+                            view: attached.view.map(out),
+                            missed: attached.missed.into_iter().map(out).collect(),
+                        };
+                        // The reply enters the queue before the first event can.
+                        if tx.send(Frame::Reply { id, reply: Reply::Ok(reply) }).await.is_err() {
+                            break;
+                        }
+                        let old: Option<JoinHandle<()>> = watched.insert(session.0.clone(), tokio::spawn(forward(session, attached.events, tx.clone())));
+                        old.inspect(JoinHandle::abort);
+                        continue;
+                    }
+                    Err(failure) => Err(failure),
+                }
+            }
+            Request::Detach { session } => {
+                watched.remove(&session).inspect(JoinHandle::abort);
+                Ok(Response::Done)
+            }
+            other => handle(other, shared).await,
+        };
+        let reply = answer.map_or_else(|f| Reply::Error(out(f)), Reply::Ok);
+        if tx.send(Frame::Reply { id, reply }).await.is_err() {
+            break;
+        }
+    }
+    watched.values().for_each(JoinHandle::abort);
+    drop(tx);
+    let _ = writer.await;
+}
+
+// Only the kind is logged, a request can hold a private message.
+fn kind(request: &Request) -> &'static str {
+    match request {
+        Request::Hello { .. } => "hello",
+        Request::OpenProject { .. } => "open_project",
+        Request::StartSession { .. } => "start_session",
+        Request::Attach { .. } => "attach",
+        Request::Send { .. } => "send",
+        Request::Answer { .. } => "answer",
+        Request::Stop { .. } => "stop",
+        Request::Terminate { .. } => "terminate",
+        _ => "other",
+    }
+}
+
+// The timeline ends the receiver of a client that reads too slowly.
+async fn forward(session: SessionId, mut events: tokio::sync::mpsc::Receiver<application::Event>, tx: Sender<Frame>) {
+    while let Some(event) = events.recv().await {
+        if tx.send(Frame::Event { event: out(event) }).await.is_err() {
+            return;
+        }
+    }
+    let event = client::SessionEvent { session: session.0, seq: 0, change: client::Change::Lost };
+    let _ = tx.send(Frame::Event { event }).await;
+}
+
+async fn handle(request: Request, shared: &Shared) -> Result<Response, Failure> {
+    let (workspace, sessions) = (&shared.workspace, &shared.sessions);
+    let done = |()| Response::Done;
+    match request {
+        Request::RecentProjects => Ok(Response::Projects { projects: workspace.recent()?.into_iter().map(out).collect() }),
+        Request::OpenProject { path } => workspace.open(&path).map(|(project, trusted)| Response::Project { project: out(project), trusted }),
+        Request::TrustProject { project } => workspace.trust(&ProjectId(project)).map(done),
+        // A project with a running task stays open, closing it must not end the work silently.
+        Request::CloseProject { project } => {
+            let project = ProjectId(project);
+            if sessions.list(&project)?.iter().any(|s| s.state.is_active()) {
+                return Err(Failure::safe("project_busy", "a session of the project is working"));
+            }
+            workspace.close(&project);
+            Ok(Response::Done)
+        }
+        Request::ListSessions { project } => Ok(Response::Sessions { sessions: sessions.list(&ProjectId(project))?.into_iter().map(out).collect() }),
+        Request::StartSession { project, approvals } => {
+            sessions.start(&ProjectId(project), translate::approvals(approvals)).map(|s| Response::Session { session: out(s) })
+        }
+        Request::Send { session, text } => sessions.send(&SessionId(session), text).await.map(done),
+        Request::Answer { session, entry, accept } => {
+            let decision = if accept { Decision::Accepted } else { Decision::Declined };
+            sessions.answer(&SessionId(session), EntryId(entry), decision).await.map(done)
+        }
+        Request::Stop { session } => sessions.stop(&SessionId(session)).await.map(done),
+        Request::Terminate { session } => sessions.terminate(&SessionId(session)).await.map(done),
+        Request::Retry { session } => sessions.retry(&SessionId(session)).await.map(done),
+        Request::End { session } => sessions.end(&SessionId(session)).await.map(done),
+        Request::Hello { .. } | Request::Attach { .. } | Request::Detach { .. } => unreachable!("handled by the caller"),
+    }
+}

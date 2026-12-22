@@ -2,6 +2,10 @@
 
 Status — **Draft**
 
+## 2026-12-22 — Public repository
+
+[Work tracking decision 1](pano.md) required the public repository and board before M1. The product still has no name and the repository needs one, so the project owner moved both to the moment a name is chosen. M1 was tracked in the roadmap.
+
 ## 2026-12-22 — Conversation layout
 
 [Chat decision 2](../product/sohbet.md) called for prototyping a continuous document view before choosing a layout. The project owner compared three working layouts and selected bubbles. [Interface decision 6](../ux/arayuz.md) defines them.

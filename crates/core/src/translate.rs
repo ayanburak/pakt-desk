@@ -1,0 +1,178 @@
+//! file: crates/core/src/translate.rs
+//! importable: inside the crate
+//!
+//! description: Turns the records of the core into the published contract and back.
+
+// NOTE: The two sides look alike today. They are kept apart so that a change inside the core
+// does not silently change what clients receive.
+
+use client as c;
+
+/// Something that has a published form.
+pub trait Out<T> {
+    fn out(self) -> T;
+}
+
+pub fn out<T>(value: impl Out<T>) -> T {
+    value.out()
+}
+
+fn all<A: Out<B>, B>(list: Vec<A>) -> Vec<B> {
+    list.into_iter().map(out).collect()
+}
+
+// --- From the client ---
+
+pub fn cursor(from: c::Cursor) -> application::Cursor {
+    application::Cursor { stream: from.stream, seq: from.seq }
+}
+
+pub fn approvals(from: c::ApprovalMode) -> domain::ApprovalMode {
+    match from {
+        c::ApprovalMode::ToolSettings => domain::ApprovalMode::ToolSettings,
+        c::ApprovalMode::AskFirst => domain::ApprovalMode::AskFirst,
+    }
+}
+
+// --- To the client ---
+
+impl Out<c::ErrorInfo> for application::Failure {
+    fn out(self) -> c::ErrorInfo {
+        c::ErrorInfo { code: self.code.into(), detail: self.detail, retry: self.retry }
+    }
+}
+
+impl Out<c::Cursor> for application::Cursor {
+    fn out(self) -> c::Cursor {
+        c::Cursor { stream: self.stream, seq: self.seq }
+    }
+}
+
+impl Out<c::Project> for domain::Project {
+    fn out(self) -> c::Project {
+        c::Project { id: self.id.0, path: self.path, name: self.name }
+    }
+}
+
+impl Out<c::Session> for domain::Session {
+    fn out(self) -> c::Session {
+        c::Session { id: self.id.0, title: self.title, state: self.state.out() }
+    }
+}
+
+impl Out<c::Leftover> for domain::Leftover {
+    fn out(self) -> c::Leftover {
+        c::Leftover { pid: self.pid, command: self.command }
+    }
+}
+
+impl Out<c::View> for application::View {
+    fn out(self) -> c::View {
+        c::View { state: self.state.out(), entries: all(self.entries), leftovers: all(self.leftovers) }
+    }
+}
+
+impl Out<c::Entry> for domain::Entry {
+    fn out(self) -> c::Entry {
+        c::Entry { id: self.id.0, body: self.body.out() }
+    }
+}
+
+impl Out<c::Body> for domain::Body {
+    fn out(self) -> c::Body {
+        match self {
+            Self::User { text, delivery } => c::Body::User { text, delivery: delivery.out() },
+            Self::Agent { text, finished } => c::Body::Agent { text, finished },
+            Self::Command { command, output, progress, exit_code } => c::Body::Command { command, output, progress: progress.out(), exit_code },
+            Self::Files { paths, progress } => c::Body::Files { paths, progress: progress.out() },
+            Self::Activity { label } => c::Body::Activity { label },
+            Self::Approval(a) => c::Body::Approval { operation: a.operation.out(), reason: a.reason, decision: a.decision.map(out) },
+            Self::Notice { code, detail } => c::Body::Notice { code, detail },
+        }
+    }
+}
+
+impl Out<c::Operation> for domain::Operation {
+    fn out(self) -> c::Operation {
+        match self {
+            Self::Command { command, folder } => c::Operation::Command { command, folder },
+            Self::Files { paths } => c::Operation::Files { paths },
+        }
+    }
+}
+
+impl Out<c::SessionEvent> for application::Event {
+    fn out(self) -> c::SessionEvent {
+        c::SessionEvent { session: self.session.0, seq: self.seq, change: self.change.out() }
+    }
+}
+
+impl Out<c::Change> for application::Change {
+    fn out(self) -> c::Change {
+        match self {
+            Self::Entry(entry) => c::Change::Entry { entry: entry.out() },
+            Self::Text { entry, text } => c::Change::Text { entry: entry.0, text },
+            Self::State(state) => c::Change::State { state: state.out() },
+            Self::Leftovers(list) => c::Change::Leftovers { leftovers: all(list) },
+            Self::Tool { name, status, detail } => c::Change::Tool { name, status: status.out(), detail },
+        }
+    }
+}
+
+impl Out<c::SessionState> for domain::SessionState {
+    fn out(self) -> c::SessionState {
+        match self {
+            Self::Starting => c::SessionState::Starting,
+            Self::Ready => c::SessionState::Ready,
+            Self::Working => c::SessionState::Working,
+            Self::AwaitingApproval => c::SessionState::AwaitingApproval,
+            Self::Interrupted => c::SessionState::Interrupted,
+            Self::Failed => c::SessionState::Failed,
+            Self::Ended => c::SessionState::Ended,
+        }
+    }
+}
+
+impl Out<c::Delivery> for domain::Delivery {
+    fn out(self) -> c::Delivery {
+        match self {
+            Self::Pending => c::Delivery::Pending,
+            Self::Delivered => c::Delivery::Delivered,
+            Self::Failed => c::Delivery::Failed,
+            Self::Unknown => c::Delivery::Unknown,
+        }
+    }
+}
+
+impl Out<c::Progress> for domain::Progress {
+    fn out(self) -> c::Progress {
+        match self {
+            Self::Waiting => c::Progress::Waiting,
+            Self::Running => c::Progress::Running,
+            Self::Completed => c::Progress::Completed,
+            Self::Failed => c::Progress::Failed,
+            Self::Declined => c::Progress::Declined,
+            Self::Unknown => c::Progress::Unknown,
+        }
+    }
+}
+
+impl Out<c::Decision> for domain::Decision {
+    fn out(self) -> c::Decision {
+        match self {
+            Self::Accepted => c::Decision::Accepted,
+            Self::Declined => c::Decision::Declined,
+            Self::Expired => c::Decision::Expired,
+        }
+    }
+}
+
+impl Out<c::ToolStatus> for application::contracts::ToolStatus {
+    fn out(self) -> c::ToolStatus {
+        match self {
+            Self::Starting => c::ToolStatus::Starting,
+            Self::Ready => c::ToolStatus::Ready,
+            Self::Failed => c::ToolStatus::Failed,
+        }
+    }
+}

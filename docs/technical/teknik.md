@@ -36,6 +36,19 @@ The same interface draft was opened on the development laptop on 2026-12-22. Mem
 | Median frame time while scrolling | 6.9 ms | 17 ms |
 | Compressed runtime | 119 MB | Supplied by the system |
 
+## Walking skeleton measurement
+
+`tools/measure.py` ran the release package five times on the development laptop on 2026-12-22, on battery with the balanced power profile. Memory includes the window, the web engine and the core, without an AI tool.
+
+| Measure | Target | Result |
+|---|---|---|
+| Opening until the page asks for its folder | 2 seconds | 0.67 to 0.78 seconds |
+| Memory with one project open | 300 MB | 166 to 212 MB across two builds |
+| Idle processor use | 1 percent of one core | 0.1 percent over one minute, after the first seconds |
+| Package size | 100 MB | 3.8 MB |
+
+The two shorter idle samples gave 1.0 and 1.7 percent, and their cause was not isolated. The opening figure ends just before the first content appears. It cannot be compared directly with trial 01, which ran in power saver mode. The memory difference between the two builds was not explained.
+
 ## Required validation
 
-Measure scrolling again on mains power. Repeat the shell measurements after React, a provider session and a project index are added.
+Measure scrolling again on mains power. Repeat the measurements with a long conversation in the product, a document, a terminal and a project index.

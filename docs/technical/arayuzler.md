@@ -11,15 +11,22 @@ Status — **Draft**
 | 3 | Client version | Negotiate a contract version when a client connects. | An updated interface may meet an older running core. | Delegated |
 | 4 | Event order | Order events within a session and let clients resume from the last received event. | Reconnecting must not lose or duplicate messages. | Delegated |
 | 5 | Errors | Return a stable error code, an English diagnostic and whether retrying is safe. | The interface needs to translate errors and avoid unsafe retries. | Delegated |
+| 6 | Slow clients | Drop a client that stops reading and let it attach again. | One stuck window must not fill the memory of the core. | Delegated |
+| 7 | Published form | Translate core records into a separate client contract. | A change inside the core should not reach clients unnoticed. | Delegated |
+
+The published messages are defined in `crates/client/src/contract.rs`, which also generates the TypeScript types.
 
 ## Contracts
 
 | Contract | Owner | Responsibility | Main users |
 |---|---|---|---|
-| `ProviderAdapter` | Providers | Connect one AI tool to a session | Sessions |
+| `ProjectStore` | Workspace | Keep the list of known projects | Workspace |
+| `SessionStore` | Sessions | Keep sessions and conversation steps | Sessions |
+| `ProviderAdapter` | Providers | Connect one AI tool to a session and read its history | Sessions |
+| `AgentLink` | Providers | Control one open conversation | Sessions |
 | `CapabilityReader` | Providers | Report what an installed tool supports | Sessions, clients |
 | `UsageReader` | Providers | Read available quota information | Context, Agents |
-| `ProcessHost` | Processes | Control child processes | Agents, Sessions, Git |
+| `ProcessHost` | Processes | Find and end child processes | Agents, Sessions, Git |
 | `CheckpointStore` | Sessions | Preserve recoverable task state | Agents |
 | `TaskLease` | Agents | Grant exclusive control of a task | Sessions |
 | `PermissionPolicy` | Permissions | Evaluate a requested operation | Every changing subsystem |
@@ -28,6 +35,8 @@ Status — **Draft**
 | `SettingsReader` | Settings | Resolve an effective preference | Every configurable subsystem |
 | `SecretStore` | Providers | Access application-managed secrets | Providers, GitHub |
 | `PlatformServices` | Composition | Supply operating system operations | Infrastructure |
+
+The walking skeleton implements `ProjectStore`, `SessionStore`, `ProviderAdapter`, `AgentLink` and `ProcessHost`. The others are planned.
 
 ## Events
 

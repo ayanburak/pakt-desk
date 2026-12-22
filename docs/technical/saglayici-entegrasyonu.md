@@ -26,6 +26,8 @@ Run the user's official tools through their supported interfaces. Provider rules
 | 14 | Command record | Record commands from tool events as well as approval requests. | Some tools run commands they consider safe without asking. | Delegated |
 | 15 | Startup status | Show tool startup and MCP startup separately from the model response. | A slow MCP server can look like a slow model. | Delegated |
 | 16 | Waiting | Offer agents a tool that returns when a core job ends. | Guessed sleep times hold a turn open longer than needed. | Delegated |
+| 17 | Command tag | Give each agent an environment variable with its session ID and find its commands through it. | Commands inherit the tag and remain traceable after the agent or the core has ended. | Delegated |
+| 18 | Asking first | Offer a per-session option to ask before commands and leave it off. | This applies [security decision 19](../product/guvenlik.md), and tools configured to never ask would otherwise show no approvals. | Delegated |
 
 ## Initial adapters
 
@@ -36,6 +38,8 @@ Run the user's official tools through their supported interfaces. Provider rules
 | Codex CLI | 0.177.4 | `codex app-server` over standard input and output | The CLI labels it experimental and interruption can leave a command running |
 | Claude Code | 2.1.355 | `claude -p` with streaming JSON input and output | Control messages are not described in the command help |
 | Antigravity CLI | 1.6.1 | `agy acp` | Text arrives in larger parts |
+
+A command that clears its environment loses the tag. Codex starts its MCP servers this way, which keeps them out of the list. Helper processes of the tool are recognized by the adapter.
 
 ## Provider rules reviewed on 2026-12-22
 

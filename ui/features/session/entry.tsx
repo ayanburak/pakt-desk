@@ -1,0 +1,117 @@
+/**
+ * file: ui/features/session/entry.tsx
+ * importable: yes
+ *
+ * description: One step of the conversation, drawn according to its kind.
+ */
+
+// TODO: Answers are shown as plain text. Markdown arrives with the document view, both will use
+// the same renderer.
+
+import { memo } from "react";
+import type { Decision, Entry, Operation } from "../../shared/contract";
+import { Problem } from "../../shared/problem";
+import { text } from "../../shared/text";
+
+export type OnAnswer = (entry: string, accept: boolean) => void;
+
+/** Draws an entry. A step whose entry did not change is not drawn again. */
+export const Step = memo(function Step({ entry, onAnswer }: { entry: Entry; onAnswer: OnAnswer }) {
+  const { body } = entry;
+  switch (body.kind) {
+    case "user":
+      return (
+        <div className="mine">
+          <p>{body.text}</p>
+          {body.delivery !== "delivered" && <small>{text(`delivery.${body.delivery}`)}</small>}
+        </div>
+      );
+    case "agent":
+      return <div className="theirs">{body.text === null ? <em>{text("chat.missing")}</em> : <p>{body.text}</p>}</div>;
+    case "command":
+      return (
+        <div className={`step ${body.progress}`}>
+          <div className="row">
+            <code>{body.command}</code>
+            <small>
+              {text(`command.${body.progress}`)}
+              {body.exit_code ? ` · ${body.exit_code}` : ""}
+            </small>
+          </div>
+          {body.output && (
+            <details>
+              <summary>{text("command.output")}</summary>
+              <pre>{body.output}</pre>
+            </details>
+          )}
+        </div>
+      );
+    case "files":
+      return (
+        <div className={`step ${body.progress}`}>
+          <div className="row">
+            <span>{text("files.title")}</span>
+            <small>{text(`command.${body.progress}`)}</small>
+          </div>
+          <Paths paths={body.paths} />
+        </div>
+      );
+    case "activity":
+      return (
+        <div className="step">
+          <small>{text("activity.title")}</small> <code>{body.label}</code>
+        </div>
+      );
+    case "approval":
+      return <Approval id={entry.id} {...body} onAnswer={onAnswer} />;
+    case "notice":
+      return <Problem code={body.code} detail={body.detail} />;
+  }
+});
+
+type ApprovalProps = {
+  id: string;
+  operation: Operation;
+  reason: string | null;
+  decision: Decision | null;
+  onAnswer: OnAnswer;
+};
+
+// The exact operation is always visible, nobody should allow something they cannot read. Once
+// answered only the answer stays, the step above it already shows the operation.
+function Approval({ id, operation, reason, decision, onAnswer }: ApprovalProps) {
+  if (decision) return <p className="answer">{text(`approval.${decision}`)}</p>;
+  const title = text(operation.type === "command" ? "approval.command" : "approval.files");
+  return (
+    <section className="request" aria-label={title}>
+      <strong>{title}</strong>
+      {operation.type === "command" ? <pre>{operation.command}</pre> : <Paths paths={operation.paths} />}
+      {operation.type === "command" && operation.folder && (
+        <p className="soft">
+          {text("approval.folder")} {operation.folder}
+        </p>
+      )}
+      {reason && <p>{reason}</p>}
+      <div className="row">
+        <button type="button" className="primary" onClick={() => onAnswer(id, true)}>
+          {text("approval.accept")}
+        </button>
+        <button type="button" onClick={() => onAnswer(id, false)}>
+          {text("approval.decline")}
+        </button>
+      </div>
+    </section>
+  );
+}
+
+function Paths({ paths }: { paths: string[] }) {
+  return (
+    <ul className="paths">
+      {paths.map((path) => (
+        <li key={path}>
+          <code>{path}</code>
+        </li>
+      ))}
+    </ul>
+  );
+}

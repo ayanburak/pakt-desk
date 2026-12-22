@@ -1,0 +1,105 @@
+/**
+ * file: ui/features/session/conversation.tsx
+ * importable: yes
+ *
+ * description: One session with its messages, its leftover commands and the message field.
+ */
+
+import { type KeyboardEvent, useCallback, useState } from "react";
+import type { Request } from "../../shared/contract";
+import { text } from "../../shared/text";
+import { Messages } from "./messages";
+import type { Model } from "./model";
+
+type Act = (request: Request) => Promise<boolean>;
+
+/** Shows a session and lets the user talk to it. */
+export function Conversation({ model, act }: { model: Model; act: Act }) {
+  const { session, state, tools, leftovers } = model;
+  const onAnswer = useCallback(
+    (entry: string, accept: boolean) => void act({ method: "answer", session, entry, accept }),
+    [act, session],
+  );
+  return (
+    <section className="conversation">
+      <Messages entries={model.entries} onAnswer={onAnswer} />
+      {leftovers.length > 0 && (
+        <section className="request" aria-label={text("leftovers.title")} role="alert">
+          <strong>{text("leftovers.title")}</strong>
+          <p>{text("leftovers.text")}</p>
+          {leftovers.map((left) => (
+            <pre key={left.pid}>{left.command}</pre>
+          ))}
+          <button type="button" className="primary" onClick={() => void act({ method: "terminate", session })}>
+            {text("leftovers.end")}
+          </button>
+        </section>
+      )}
+      <footer>
+        <div className="status" role="status">
+          <span className={`state ${state}`}>{text(`state.${state}`)}</span>
+          {tools.map((tool) => (
+            <span key={tool.name}>{text(tool.failed ? "tool.failed" : "tool.starting", { name: tool.name })}</span>
+          ))}
+        </div>
+        {state === "failed" ? (
+          <button type="button" className="primary" onClick={() => void act({ method: "retry", session })}>
+            {text("chat.retry")}
+          </button>
+        ) : (
+          <Composer key={session} model={model} act={act} />
+        )}
+      </footer>
+    </section>
+  );
+}
+
+// The text stays in the field until the core has stored it.
+function Composer({ model: { session, state }, act }: { model: Model; act: Act }) {
+  const [draft, setDraft] = useState("");
+  const [stopping, setStopping] = useState(false);
+  const free = state === "ready" || state === "interrupted";
+  const busy = state === "working" || state === "awaiting_approval";
+  if (!busy && stopping) setStopping(false);
+
+  const send = async () => {
+    if (free && draft.trim() && (await act({ method: "send", session, text: draft }))) setDraft("");
+  };
+  const stop = async () => {
+    setStopping(true);
+    if (!(await act({ method: "stop", session }))) setStopping(false);
+  };
+  // An input method confirms its suggestion with the same key.
+  const onKeyDown = (event: KeyboardEvent) => {
+    if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+      event.preventDefault();
+      void send();
+    }
+  };
+
+  return (
+    <form
+      onSubmit={(event) => {
+        event.preventDefault();
+        void send();
+      }}
+    >
+      <textarea
+        aria-label={text("chat.message")}
+        value={draft}
+        rows={3}
+        onChange={(e) => setDraft(e.target.value)}
+        onKeyDown={onKeyDown}
+      />
+      {busy ? (
+        <button type="button" onClick={() => void stop()} disabled={stopping}>
+          {text(stopping ? "chat.stopping" : "chat.stop")}
+        </button>
+      ) : (
+        <button type="submit" className="primary" disabled={!free || !draft.trim()}>
+          {text("chat.send")}
+        </button>
+      )}
+    </form>
+  );
+}

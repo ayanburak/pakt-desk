@@ -29,9 +29,10 @@ The interface can close or fail without taking agent work with it. Every piece o
 
 | Layer | Responsibility | May depend on |
 |---|---|---|
-| Domain | Rules, entities and state transitions | Nothing outside the domain |
+| Domain | Rules, entities and state transitions | Nothing outside the domain, apart from deriving the stored form |
 | Application | Use cases and contracts | Domain |
 | Infrastructure | Files, database, Git, providers and platform services | Application and domain |
+| Core process | Composition and translation into the published contract | Every layer |
 | Clients | Desktop, terminal command and MCP bridge | Published client contract only |
 
 ## Subsystems

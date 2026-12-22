@@ -64,6 +64,8 @@ Status — **Draft**
 | [Needs and market analysis](production/analiz.md) | Position, similar products and needs to prove | Draft |
 | [Decision change log](production/karar-kaydi.md) | Previous decisions, replacements and reasons for changes | Updated continuously |
 
+The code starts at the [project README](../README.md).
+
 ## Editorial rules
 
 - Give each fact one authoritative source. Link to that source wherever the fact matters.

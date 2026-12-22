@@ -6,7 +6,7 @@ Status — **Approved**
 
 | ID | Topic | Decision | Rationale | Basis |
 |---|---|---|---|---|
-| 1 | Prototype tracking | Track M0 in the roadmap and create the public repository and board before M1. | The prototype can start before the project has a name. | Delegated |
+| 1 | Early tracking | Track work in the roadmap and create the public repository and board once the project has a name. | Development can continue while the name is open. | Owner |
 | 2 | Structure | Organize work as milestones, subsystem labels and tasks. | Tasks stay connected to a result and an owner. | Delegated |
 | 3 | Method | Use Kanban with backlog, next, in progress, review and done, and at most three tasks in progress. | A small limit exposes blocked work. | Delegated |
 | 4 | Ready | Require a verifiable result, known dependencies and completed decisions before starting. | Unclear work causes avoidable changes. | Delegated |
