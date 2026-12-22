@@ -22,16 +22,19 @@ Run the user's official tools through their supported interfaces. Provider rules
 | 10 | Tool selection | Load only the MCP tool groups needed by a session. | Unused tool definitions consume context. | Delegated |
 | 11 | Tool results | Return short results with references for further retrieval. | Large results can crowd out useful context. | Delegated |
 | 12 | Account handoff | Allow automatic handoff to another of the user's accounts with the same provider, and explain the possible account risk before the user enables it. | The project owner needs uninterrupted long tasks, while other users should understand the provider terms. | Owner |
+| 13 | Stopping | After stopping a turn, verify that its commands ended and offer to terminate any that remain. | A Codex command continued after its turn was interrupted. | Delegated |
+| 14 | Command record | Record commands from tool events as well as approval requests. | Some tools run commands they consider safe without asking. | Delegated |
+| 15 | Startup status | Show tool startup and MCP startup separately from the model response. | A slow MCP server can look like a slow model. | Delegated |
 
 ## Initial adapters
 
-The local versions below expose these interfaces in their command help. Behavior still needs testing.
+[Trial 03](../../experiments/03-provider-sessions/README.md) confirmed streaming, approval and resume through the interfaces below.
 
-| Tool | Version inspected | First interface to test | Known risk |
+| Tool | Version inspected | Interface | Known risk |
 |---|---|---|---|
-| Codex CLI | 0.177.4 | `codex app-server` over standard input and output | The CLI labels it experimental |
-| Claude Code | 2.1.355 | `claude -p` with streaming JSON input and output | Permission and interruption behavior need validation |
-| Antigravity CLI | 1.6.1 | `agy acp`, then streaming JSON | Users have reported missing output outside a terminal |
+| Codex CLI | 0.177.4 | `codex app-server` over standard input and output | The CLI labels it experimental and interruption can leave a command running |
+| Claude Code | 2.1.355 | `claude -p` with streaming JSON input and output | Control messages are not described in the command help |
+| Antigravity CLI | 1.6.1 | `agy acp` | Text arrives in larger parts |
 
 ## Provider rules reviewed on 2026-12-22
 

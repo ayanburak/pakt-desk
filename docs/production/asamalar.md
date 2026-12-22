@@ -2,7 +2,7 @@
 
 Status — **Approved**
 
-Current stage — **Concept**
+Current stage — **Design and proof**
 
 ## Decisions
 
