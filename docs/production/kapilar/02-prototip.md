@@ -1,10 +1,10 @@
 # Gate report: prototype
 
-Status — **Draft**
+Status — **Final**
 
 Date — 2026-12-22
 
-Decision — Awaiting the project owner
+Decision — **Proceed**, by the project owner
 
 ## Exit conditions
 
@@ -28,7 +28,7 @@ Decision — Awaiting the project owner
 - An interrupted AI tool can leave its command running. Test cleanup in the walking skeleton.
 - A real exhausted quota has not been observed. Record the tool's message when it first happens.
 - Opening took up to 1.93 seconds of the two-second target in power saver mode. Measure it in every milestone.
-- Similar products have not been tried. The concept gate required this before the prototype gate.
+- Similar products have not been tried, although the concept gate required it. The owner postponed this without a date.
 - The product has no name. It is needed before the public repository opens.
 - The roadmap has no time estimates. Use the duration of the first completed milestone.
 

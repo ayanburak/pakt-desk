@@ -24,4 +24,4 @@ For people who work with AI every day, this workspace keeps documents, decisions
 3. Users can return after a long break and understand the current state.
 4. Users can work comfortably in long documents and conversations.
 
-The search found no product description combining these four needs. This does not prove that none exists. Test the leading alternatives before the prototype gate.
+The search found no product description combining these four needs. This does not prove that none exists. The owner postponed testing the alternatives without a date on 2026-12-22.
