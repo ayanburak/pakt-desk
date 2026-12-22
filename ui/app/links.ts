@@ -16,7 +16,10 @@ export type Goal = { to: "browser"; address: string } | { to: "document"; path: 
  */
 export function goalOf(target: string, root: string, from: string | null): Goal {
   if (/^(https?|mailto):/i.test(target)) return { to: "browser", address: target };
-  let path = target.replace(/#.*$/, "").replace(/:\d+(:\d+)?$/, "");
+  let path = target
+    .replace(/^file:\/\//i, "")
+    .replace(/#.*$/, "")
+    .replace(/:\d+(:\d+)?$/, "");
   try {
     path = decodeURIComponent(path);
   } catch {
@@ -30,5 +33,5 @@ export function goalOf(target: string, root: string, from: string | null): Goal 
     if (part === ".." && parts.pop() === undefined) return { to: "nowhere" };
     if (part && part !== "." && part !== "..") parts.push(part);
   }
-  return /\.(md|markdown)$/i.test(path) ? { to: "document", path: parts.join("/") } : { to: "nowhere" };
+  return parts.length ? { to: "document", path: parts.join("/") } : { to: "nowhere" };
 }

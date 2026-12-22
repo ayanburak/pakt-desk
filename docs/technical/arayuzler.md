@@ -14,6 +14,9 @@ Status — **Approved**
 | 6 | Slow clients | Drop a client that stops reading and let it attach again. | One stuck window must not fill the memory of the core. | Delegated |
 | 7 | Published form | Translate core records into a separate client contract. | A change inside the core should not reach clients unnoticed. | Delegated |
 
+| 8 | Older core | A newer window asks an older core to leave, waits for its work to end and then starts the new core. The user can end the wait by stopping the work. | An update must not fail or silently end a running task. | Owner |
+| 9 | Newer core | A window that meets a newer core asks the user to open the application again. | An old window left open must not end the core of the new version. | Delegated |
+
 The published messages are defined in `crates/client/src/contract.rs`, which also generates the TypeScript types.
 
 ## Contracts
@@ -35,9 +38,10 @@ The published messages are defined in `crates/client/src/contract.rs`, which als
 | `SearchSource` | Search | Supply searchable records | Record owners |
 | `SettingsReader` | Settings | Resolve an effective preference | Every configurable subsystem |
 | `SecretStore` | Providers | Access application-managed secrets | Providers, GitHub |
+| `Repository` | Git | Read the state, history and comparisons of a repository | Git |
 | `PlatformServices` | Composition | Supply operating system operations | Infrastructure |
 
-The code implements `ProjectStore`, `SessionStore`, `DraftStore`, `ProjectFiles`, `ProviderAdapter`, `AgentLink` and `ProcessHost`. The others are planned.
+The code implements `ProjectStore`, `SessionStore`, `DraftStore`, `ProjectFiles`, `ProviderAdapter`, `CapabilityReader`, `AgentLink`, `ProcessHost` and `Repository`. The others are planned.
 
 ## Events
 

@@ -3,6 +3,9 @@
 //!
 //! description: Runs a tool that exchanges one JSON message per line and matches answers to requests.
 
+// NOTE: The three tools share the line format but not the messages. An answer to a call goes to its
+// caller. Everything else, also the answer to a posted request, goes to the queue in its order.
+//
 // NOTE: Dropping the wire kills the tool. Messages the tool starts itself go to a bounded queue.
 // When nobody reads them the tool has to wait, so its output cannot fill the memory.
 
@@ -48,18 +51,12 @@ impl Wire {
                     tracing::debug!(line, "the tool sent a line that is not JSON");
                     continue;
                 };
-                if message.get("method").is_some() {
-                    if tx.send(message).await.is_err() {
-                        break;
-                    }
-                } else if let Some(id) = message["id"].as_u64() {
-                    let reply = answers.lock().unwrap().as_mut().and_then(|w| w.remove(&id));
-                    if let Some(reply) = reply {
-                        let _ = reply.send(match message.get("error") {
-                            Some(error) => Err(error["message"].as_str().map_or_else(|| error.to_string(), Into::into)),
-                            None => Ok(message["result"].clone()),
-                        });
-                    }
+                let id = message["id"].as_u64().filter(|_| message.get("method").is_none());
+                let reply = id.and_then(|id| answers.lock().unwrap().as_mut()?.remove(&id));
+                match reply {
+                    Some(reply) => drop(reply.send(outcome(&message))),
+                    None if tx.send(message).await.is_err() => break,
+                    None => {}
                 }
             }
             // Every request still open learns that no answer will come.
@@ -90,13 +87,20 @@ impl Wire {
             Some(waiting) => drop(waiting.insert(id, tx)),
             None => return Err(Failure::safe("agent_closed", self.trouble())),
         }
-        self.send(json!({ "id": id, "method": method, "params": params })).await?;
+        self.send(json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params })).await?;
         match timeout(limit, rx).await {
             Ok(Ok(Ok(result))) => Ok(result),
             Ok(Ok(Err(refusal))) => Err(Failure::safe("agent_refused", refusal)),
             Ok(Err(_)) => Err(Failure::new("agent_closed", self.trouble())),
             Err(_) => Err(Failure::new("agent_silent", format!("no answer to {method}"))),
         }
+    }
+
+    /// Sends a request whose answer arrives through the queue. Returns the ID of the request.
+    pub async fn post(&self, method: &str, params: Value) -> Result<u64, Failure> {
+        let id = self.last.fetch_add(1, Ordering::Relaxed) + 1;
+        self.send(json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params })).await?;
+        Ok(id)
     }
 
     pub async fn send(&self, message: Value) -> Result<(), Failure> {
@@ -107,5 +111,13 @@ impl Wire {
     /// Returns the last lines the tool wrote about its own problems.
     pub fn trouble(&self) -> String {
         self.errors.lock().unwrap().join("\n")
+    }
+}
+
+/// Reads the result or the explanation of a refusal from an answer.
+pub(crate) fn outcome(message: &Value) -> Result<Value, String> {
+    match message.get("error") {
+        Some(error) => Err(error["message"].as_str().map_or_else(|| error.to_string(), Into::into)),
+        None => Ok(message["result"].clone()),
     }
 }

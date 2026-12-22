@@ -3,7 +3,7 @@
 //!
 //! Every test owns a temporary home, so nothing here reads or changes the setup of the user.
 //!
-//! description: Runs the real core process against a stand-in for Codex and checks what a client sees.
+//! description: Runs the real core process against stand-ins for the AI tools and checks what a client sees.
 
 use client::*;
 use std::fs::Permissions;
@@ -20,7 +20,11 @@ const LIMIT: Duration = Duration::from_secs(20);
 // --- Setup ---
 
 fn start(project: impl Into<String>, approvals: ApprovalMode) -> Request {
-    Request::StartSession { project: project.into(), approvals, kind: SessionKind::Lead, origin: None, first: None }
+    start_with(Tool::Codex, project, approvals)
+}
+
+fn start_with(tool: Tool, project: impl Into<String>, approvals: ApprovalMode) -> Request {
+    Request::StartSession { project: project.into(), tool, approvals, kind: SessionKind::Lead, origin: None, first: None }
 }
 
 struct Home {
@@ -53,7 +57,11 @@ impl Home {
         let mut command = Command::new(env!("CARGO_BIN_EXE_workspace-core"));
         let at = |name: &str| self.folder.path().join(name);
         command.env("HOME", self.folder.path()).env("XDG_DATA_HOME", at("data")).env("XDG_STATE_HOME", at("state")).env("XDG_RUNTIME_DIR", at("run"));
-        command.env("WORKSPACE_CODEX", concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/codex_stand_in.py"));
+        command.env_remove("CLAUDE_CONFIG_DIR");
+        for tool in ["codex", "claude", "antigravity"] {
+            let program = format!("{}/../../tests/{tool}_stand_in.py", env!("CARGO_MANIFEST_DIR"));
+            command.env(format!("WORKSPACE_{}", tool.to_uppercase()), program);
+        }
         command
     }
 
@@ -106,7 +114,12 @@ impl Window {
     }
 
     async fn begin(&mut self, project: &str, approvals: ApprovalMode) -> String {
-        let Response::Session { session } = self.ask(start(project, approvals)).await else { panic!() };
+        self.begin_with(Tool::Codex, project, approvals).await
+    }
+
+    async fn begin_with(&mut self, tool: Tool, project: &str, approvals: ApprovalMode) -> String {
+        let Response::Session { session } = self.ask(start_with(tool, project, approvals)).await else { panic!() };
+        assert_eq!(session.tool, tool);
         self.attach(project, &session.id, None).await;
         self.until("a ready session", |w| w.state == SessionState::Ready).await;
         session.id
@@ -465,6 +478,7 @@ async fn a_side_question_stays_out_of_the_lead_conversation() {
     let mut aside = home.window().await;
     let request = Request::StartSession {
         project: project.clone(),
+        tool: Tool::Codex,
         approvals: ApprovalMode::ToolSettings,
         kind: SessionKind::Question,
         origin: Some("plan.md".into()),
@@ -478,4 +492,163 @@ async fn a_side_question_stays_out_of_the_lead_conversation() {
     assert_eq!(answer, format!("{} untrusted read-only", home.places().aside().display()));
     window.attach(&project, &lead, None).await;
     assert!(window.seen.is_empty());
+}
+
+// --- Other tools ---
+
+// Both tools pass the same way as Codex: approval, stop, leftover and the return after a crash.
+async fn a_tool_works_like_the_others(tool: Tool, seconds: u32) {
+    let nap = nap(seconds);
+    let mut home = Home::new();
+    home.start();
+    let mut window = home.window().await;
+    let project = home.open(&window).await;
+    let session = window.begin_with(tool, &project, ApprovalMode::AskFirst).await;
+    window.say(&session, "Merhaba").await;
+    window.until("the answer", |w| w.state == SessionState::Ready && !w.answers().is_empty()).await;
+    assert_eq!((window.answers(), window.delivery()), (vec!["You said: Merhaba"], Some(Delivery::Delivered)));
+    for (accept, file, progress) in [(false, "declined", Progress::Declined), (true, "accepted", Progress::Completed)] {
+        window.say(&session, &format!("run touch {file} && echo made")).await;
+        window.until("the request", |w| w.state == SessionState::AwaitingApproval && w.waiting().is_some()).await;
+        assert!(!home.project().join(file).exists());
+        let entry = window.waiting().unwrap();
+        window.ask(Request::Answer { session: session.clone(), entry, accept }).await;
+        window.until("the end", |w| w.state == SessionState::Ready).await;
+        assert_eq!((home.project().join(file).exists(), window.command().unwrap().0), (accept, progress));
+    }
+    assert_eq!(window.command().unwrap().1, "made\n");
+    window.say(&session, &format!("run exec {nap}")).await;
+    window.until("the request", |w| w.waiting().is_some()).await;
+    let entry = window.waiting().unwrap();
+    window.ask(Request::Answer { session: session.clone(), entry, accept: true }).await;
+    while !running(&nap) {
+        sleep(Duration::from_millis(20)).await;
+    }
+    window.ask(Request::Stop { session: session.clone() }).await;
+    window.until("the leftover", |w| !w.leftovers.is_empty()).await;
+    assert_eq!(window.leftovers.iter().map(|l| l.command.as_str()).collect::<Vec<_>>(), [nap.as_str()]);
+    window.ask(Request::Terminate { session: session.clone() }).await;
+    window.until("the cleanup", |w| w.leftovers.is_empty()).await;
+    let answers: Vec<String> = window.answers().into_iter().map(Into::into).collect();
+    window.say(&session, "silent").await;
+    window.until("the stored message", |w| w.delivery() == Some(Delivery::Pending)).await;
+
+    home.kill();
+    home.start();
+    let mut window = home.window().await;
+    let project = home.open(&window).await;
+    window.attach(&project, &session, None).await;
+    window.until("the history", |w| w.answers().len() == answers.len() && w.delivery() != Some(Delivery::Pending)).await;
+    assert_eq!(window.answers(), answers, "the answers come back from the history of the tool");
+    // Only a history that names its messages can prove that one never arrived.
+    let verdict = if tool == Tool::Antigravity { Delivery::Unknown } else { Delivery::Failed };
+    assert_eq!(window.delivery(), Some(verdict));
+    window.say(&session, "continue").await;
+    window.until("the answer", |w| w.state == SessionState::Ready && w.answers().len() > answers.len()).await;
+    assert_eq!(window.answers().last(), Some(&"You said: continue"));
+}
+
+#[tokio::test]
+async fn claude_code_works_like_codex() {
+    a_tool_works_like_the_others(Tool::Claude, 33).await;
+}
+
+#[tokio::test]
+async fn antigravity_works_like_codex() {
+    a_tool_works_like_the_others(Tool::Antigravity, 34).await;
+}
+
+#[tokio::test]
+async fn side_questions_of_every_tool_stay_in_their_own_folder() {
+    let mut home = Home::new();
+    home.start();
+    let mut window = home.window().await;
+    let project = home.open(&window).await;
+    for (tool, limits) in [(Tool::Claude, "''"), (Tool::Antigravity, "True")] {
+        let (kind, first) = (SessionKind::Question, Some("tools".into()));
+        let request = Request::StartSession { project: project.clone(), tool, approvals: ApprovalMode::AskFirst, kind, origin: None, first };
+        let Response::Session { session } = window.ask(request).await else { panic!() };
+        window.attach(&project, &session.id, None).await;
+        window.until("the answer", |w| w.state == SessionState::Ready && !w.answers().is_empty()).await;
+        assert_eq!(window.answers(), [format!("{} {limits}", home.places().aside().display())]);
+    }
+}
+
+#[tokio::test]
+async fn a_missing_tool_is_shown_openly() {
+    let mut home = Home::new();
+    home.core = Some(home.command().env("WORKSPACE_CODEX", "/nowhere/codex").spawn().unwrap());
+    let window = home.window().await;
+    let Response::Tools { tools } = window.ask(Request::ListTools).await else { panic!() };
+    let versions: Vec<_> = tools.iter().map(|t| (t.tool, t.version.as_deref())).collect();
+    assert_eq!(versions, [(Tool::Codex, None), (Tool::Claude, Some("2.1.356")), (Tool::Antigravity, Some("1.6.2"))]);
+}
+
+// --- Leaving for a newer version ---
+
+#[tokio::test]
+async fn an_older_core_finishes_its_work_and_leaves() {
+    let mut home = Home::new();
+    home.start();
+    let mut window = home.window().await;
+    let project = home.open(&window).await;
+    let session = window.begin(&project, ApprovalMode::ToolSettings).await;
+    window.say(&session, "stream 50").await;
+    window.until("some text", |w| !w.answers().is_empty()).await;
+    let Response::Sessions { sessions } = window.ask(Request::ListActive).await else { panic!() };
+    assert_eq!(sessions.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), [session.as_str()]);
+    let places = home.places();
+    let gone = tokio::spawn(async move { retire(&places, false).await });
+    window.until("the end of the work", |w| w.state == SessionState::Ready).await;
+    timeout(LIMIT, gone).await.expect("the core stayed").unwrap().unwrap();
+    assert!(!home.places().socket().exists());
+}
+
+#[tokio::test]
+async fn work_that_nobody_can_answer_is_stopped_on_request() {
+    let mut home = Home::new();
+    home.start();
+    let mut window = home.window().await;
+    let project = home.open(&window).await;
+    let session = window.begin(&project, ApprovalMode::AskFirst).await;
+    window.say(&session, "run touch never").await;
+    window.until("the request", |w| w.waiting().is_some()).await;
+    timeout(LIMIT, retire(&home.places(), true)).await.expect("the core stayed").unwrap();
+    assert!(!home.project().join("never").exists());
+}
+
+// --- Repository ---
+
+#[tokio::test]
+async fn a_repository_is_shown_only_in_a_trusted_project() {
+    let mut home = Home::new();
+    let folder = home.project();
+    let git = |arguments: &[&str]| {
+        let mut command = Command::new("git");
+        command.args(["-c", "user.name=Test", "-c", "user.email=test@example.com"]).args(arguments).current_dir(&folder);
+        assert!(command.env("GIT_CONFIG_GLOBAL", "/dev/null").output().unwrap().status.success());
+    };
+    std::fs::write(home.project().join("plan.md"), "bir\n").unwrap();
+    git(&["init", "-q", "-b", "main"]);
+    git(&["add", "."]);
+    git(&["commit", "-qm", "First"]);
+    std::fs::write(home.project().join("plan.md"), "iki\n").unwrap();
+    home.start();
+    let mut window = home.window().await;
+    let Response::Project { project, .. } = window.ask(Request::OpenProject { path: home.project().display().to_string() }).await else { panic!() };
+    let status = Request::GitStatus { project: project.id.clone() };
+    assert_eq!(window.link.request(status.clone()).await.unwrap_err().code, "project_not_trusted");
+    let project = home.open(&window).await;
+    let Response::GitStatus { status: Some(seen) } = window.ask(status).await else { panic!() };
+    assert_eq!(seen.changes, [FileChange { path: "plan.md".into(), kind: ChangeKind::Modified, staged: false }]);
+    let Response::GitDiff { patch, .. } = window.ask(Request::GitDiff { project: project.clone(), path: "plan.md".into(), side: Side::Unstaged }).await else {
+        panic!()
+    };
+    assert!(patch.contains("-bir\n+iki"));
+    window.ask(Request::WatchDocuments { project: project.clone() }).await;
+    git(&["commit", "-qam", "Second"]);
+    let news = async { while !matches!(window.events.recv().await, Some(Event::Documents { .. })) {} };
+    timeout(LIMIT, news).await.expect("no event for the commit");
+    let Response::GitLog { commits } = window.ask(Request::GitLog { project, skip: 0 }).await else { panic!() };
+    assert_eq!(commits.iter().map(|c| c.subject.as_str()).collect::<Vec<_>>(), ["Second", "First"]);
 }

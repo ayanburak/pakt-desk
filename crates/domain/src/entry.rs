@@ -88,8 +88,18 @@ pub struct Approval {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Operation {
-    Command { command: String, folder: Option<String> },
-    Files { paths: Vec<String> },
+    Command {
+        command: String,
+        folder: Option<String>,
+    },
+    Files {
+        paths: Vec<String>,
+    },
+    /// Any other step of the tool, such as opening a web page.
+    Other {
+        name: String,
+        detail: String,
+    },
 }
 
 /// Outcome of an approval request.

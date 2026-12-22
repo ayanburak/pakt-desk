@@ -12,9 +12,12 @@
 // through the session tag, Codex offers no operation for it.
 
 use crate::processes::TAG;
+use crate::program::{ASIDE, locate, text, version};
 use crate::wire::Wire;
 use application::Failure;
-use application::contracts::{AgentEvent, AgentLink, Connection, OpenRequest, PastItem, ProviderAdapter, TaggedProcess, ToolStatus, TurnEnd};
+use application::contracts::{
+    AgentEvent, AgentLink, Capabilities, CapabilityReader, Connection, OpenRequest, PastItem, ProviderAdapter, TaggedProcess, ToolStatus, TurnEnd,
+};
 use async_trait::async_trait;
 use domain::{ApprovalMode, Decision, EntryId, Operation, Progress, SessionKind};
 use serde_json::{Value, json};
@@ -29,8 +32,7 @@ use tokio::time::{Duration, timeout};
 const START: Duration = Duration::from_secs(60);
 const SHORT: Duration = Duration::from_secs(20);
 
-const ASIDE: &str = "This is a separate side question about the material in the message. Answer it from that material and \
-your own knowledge. Do not use tools or read files. If more material is needed, say which.";
+const TESTED: &str = "0.177.4";
 
 /// The Codex adapter.
 pub struct Codex {
@@ -62,6 +64,13 @@ impl Codex {
         wire.call("initialize", json!({ "clientInfo": client, "capabilities": null }), START).await?;
         wire.send(json!({ "method": "initialized" })).await?;
         Ok((wire, inbox))
+    }
+}
+
+#[async_trait]
+impl CapabilityReader for Codex {
+    async fn capabilities(&self) -> Capabilities {
+        Capabilities { version: version(&self.program).await, tested: TESTED, asks_for_files: true, closed_questions: false }
     }
 }
 
@@ -165,6 +174,10 @@ async fn listen(mut inbox: mpsc::Receiver<Value>, out: mpsc::Sender<AgentEvent>,
     while let Some(message) = inbox.recv().await {
         let Some(link) = link.upgrade() else { return };
         let (method, params) = (message["method"].as_str().unwrap_or_default(), &message["params"]);
+        // An answer that came after its caller gave up needs no reaction.
+        if method.is_empty() {
+            continue;
+        }
         // Subagents report through the same connection, their steps belong to a later milestone.
         if params["threadId"].as_str().is_some_and(|t| t != link.thread) {
             continue;
@@ -280,24 +293,12 @@ fn item(item: &Value, finished: bool, files: &mut HashMap<String, Vec<String>>) 
     })
 }
 
-fn text(value: &Value) -> Option<String> {
-    value.as_str().map(Into::into)
-}
-
-// Finds a program the way the system does when it starts one.
-fn locate(program: &str) -> Option<PathBuf> {
-    if program.contains('/') {
-        return Some(program.into());
-    }
-    std::env::split_paths(&std::env::var_os("PATH")?).map(|f| f.join(program)).find(|p| p.is_file())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn process(name: &str, program: &str, command: &str) -> TaggedProcess {
-        TaggedProcess { pid: 1, born: 1, name: name.into(), program: Some(program.into()), command: command.into() }
+        TaggedProcess { pid: 1, born: 1, name: name.into(), program: Some(program.into()), command: command.into(), variables: Vec::new() }
     }
 
     #[test]

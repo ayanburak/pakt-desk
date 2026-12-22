@@ -83,11 +83,13 @@ type ApprovalProps = {
 // answered only the answer stays, the step above it already shows the operation.
 function Approval({ id, operation, reason, decision, onAnswer }: ApprovalProps) {
   if (decision) return <p className="answer">{text(`approval.${decision}`)}</p>;
-  const title = text(operation.type === "command" ? "approval.command" : "approval.files");
+  const title = text(`approval.${operation.type}`);
   return (
     <section className="request" aria-label={title}>
       <strong>{title}</strong>
-      {operation.type === "command" ? <pre>{operation.command}</pre> : <Paths paths={operation.paths} />}
+      {operation.type === "command" && <pre>{operation.command}</pre>}
+      {operation.type === "files" && <Paths paths={operation.paths} />}
+      {operation.type === "other" && <pre>{`${operation.name}\n${operation.detail}`.trim()}</pre>}
       {operation.type === "command" && operation.folder && (
         <p className="soft">
           {text("approval.folder")} {operation.folder}

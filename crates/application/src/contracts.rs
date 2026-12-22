@@ -8,7 +8,8 @@
 
 use crate::Failure;
 use async_trait::async_trait;
-use domain::{ApprovalMode, Decision, Entry, EntryId, Leftover, Operation, Progress, Project, ProjectId, Session, SessionId, SessionKind};
+use domain::{ApprovalMode, Decision, Entry, EntryId, Leftover, Operation, Progress, Project, ProjectId, Session, SessionId, SessionKind, Tool};
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 use tokio::sync::mpsc::{Receiver, Sender};
@@ -54,16 +55,19 @@ pub struct Draft {
 
 // --- Files ---
 
-/// Accesses the documents of a project. Paths are relative to its folder and cannot leave it.
+/// Accesses the text files of a project. Paths are relative to its folder and cannot leave it.
 pub trait ProjectFiles: Send + Sync {
-    fn documents(&self, root: &Path) -> Result<Vec<String>, Failure>;
+    /// Lists the files people work with and leaves out ignored and generated ones.
+    fn list(&self, root: &Path) -> Result<Vec<String>, Failure>;
     /// Returns nothing when the file does not exist.
     fn read(&self, root: &Path, path: &str) -> Result<Option<DiskText>, Failure>;
     /// Replaces the whole file or nothing and returns the new version.
     ///
     /// Fails with document_changed when the file is not the version named by base.
     fn write(&self, root: &Path, path: &str, text: &str, base: Option<&str>) -> Result<String, Failure>;
-    /// Signals changes to documents and folders until the result is dropped.
+    /// Reads a file without understanding it, such as an image.
+    fn bytes(&self, root: &Path, path: &str) -> Result<Vec<u8>, Failure>;
+    /// Signals changes to files and to the state of the repository until the result is dropped.
     fn watch(&self, root: &Path, changed: Sender<()>) -> Result<Box<dyn Watch>, Failure>;
 }
 
@@ -82,9 +86,31 @@ pub struct DiskText {
 
 // --- AI tool ---
 
+/// Every AI tool the core can control.
+pub type Adapters = HashMap<Tool, Arc<dyn ProviderAdapter>>;
+
+/// Reports what the installed version of a tool supports.
+#[async_trait]
+pub trait CapabilityReader: Send + Sync {
+    async fn capabilities(&self) -> Capabilities;
+}
+
+/// What the user should know before choosing a tool.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Capabilities {
+    /// Missing when the tool is not installed.
+    pub version: Option<String>,
+    /// The version the adapter was tried with.
+    pub tested: &'static str,
+    /// Asking first also covers changes to files.
+    pub asks_for_files: bool,
+    /// A side question cannot read files, whatever the model wants.
+    pub closed_questions: bool,
+}
+
 /// Connects one AI tool to a session.
 #[async_trait]
-pub trait ProviderAdapter: Send + Sync {
+pub trait ProviderAdapter: CapabilityReader {
     /// Starts the tool and opens a conversation, or continues the one named by source.
     async fn open(&self, request: OpenRequest) -> Result<Connection, Failure>;
 
@@ -202,7 +228,7 @@ pub enum ToolStatus {
 /// A step found in the history of the AI tool.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PastItem {
-    /// sent_as is the entry ID the message was delivered with.
+    /// sent_as is the entry ID the message was delivered with. Tools that keep no such ID leave it out.
     User {
         sent_as: Option<String>,
     },
@@ -226,6 +252,8 @@ pub struct TaggedProcess {
     pub name: String,
     pub program: Option<String>,
     pub command: String,
+    /// Names of its environment variables. Values can be secret and are left out.
+    pub variables: Vec<String>,
 }
 
 /// Finds and ends child processes.
@@ -237,4 +265,71 @@ pub trait ProcessHost: Send + Sync {
     fn tagged(&self, session: &SessionId) -> Vec<TaggedProcess>;
     /// Asks the processes to end and forces the ones that do not react.
     async fn terminate(&self, processes: &[Leftover]);
+}
+
+// --- Repository ---
+
+/// Reads the Git repository of a project. Nothing here changes it.
+///
+/// A repository can name programs that Git runs, so the caller makes sure that it is trusted.
+pub trait Repository: Send + Sync {
+    /// Returns nothing for a folder outside a repository.
+    fn status(&self, root: &Path) -> Result<Option<GitStatus>, Failure>;
+    /// Lists commits, the newest first, and leaves out the given number of them.
+    fn log(&self, root: &Path, skip: usize) -> Result<Vec<Commit>, Failure>;
+    fn changes(&self, root: &Path, commit: &str) -> Result<Vec<FileChange>, Failure>;
+    fn diff(&self, root: &Path, path: &str, side: &Side) -> Result<Patch, Failure>;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GitStatus {
+    /// Missing when no branch is checked out.
+    pub branch: Option<String>,
+    pub changes: Vec<FileChange>,
+}
+
+/// One changed file. A file with staged and further changes appears twice.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileChange {
+    pub path: String,
+    pub kind: ChangeKind,
+    pub staged: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChangeKind {
+    Added,
+    Modified,
+    Deleted,
+    Renamed,
+    Untracked,
+    Conflicted,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Commit {
+    pub id: String,
+    pub author: String,
+    /// Seconds since the first day of 1970 in UTC.
+    pub time: i64,
+    pub subject: String,
+    /// Branches and tags that point here.
+    pub refs: Vec<String>,
+}
+
+/// Which two states of a file are compared.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Side {
+    Staged,
+    Unstaged,
+    Untracked,
+    Commit(String),
+}
+
+/// A comparison in the unified form of Git.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Patch {
+    pub text: String,
+    /// The comparison was too long and its end is missing.
+    pub cut: bool,
 }

@@ -2,6 +2,32 @@
 
 export type Event = { "about": "session" } & SessionEvent | { "about": "documents", project: string, };
 
+export type Tool = "codex" | "claude" | "antigravity";
+
+export type ToolInfo = { tool: Tool, version: string | null, 
+/**
+ * The version the application was tried with.
+ */
+tested: string, asks_for_files: boolean, closed_questions: boolean, };
+
+export type GitStatus = { 
+/**
+ * Missing when no branch is checked out.
+ */
+branch: string | null, changes: Array<FileChange>, };
+
+export type FileChange = { path: string, kind: ChangeKind, staged: boolean, };
+
+export type ChangeKind = "added" | "modified" | "deleted" | "renamed" | "untracked" | "conflicted";
+
+export type Commit = { id: string, author: string, 
+/**
+ * Seconds since the first day of 1970 in UTC.
+ */
+time: number, subject: string, refs: Array<string>, };
+
+export type Side = { "of": "staged" } | { "of": "unstaged" } | { "of": "untracked" } | { "of": "commit", commit: string, };
+
 export type SessionKind = "lead" | "question";
 
 export type Document = { path: string, draft: boolean, };
@@ -12,13 +38,13 @@ export type Draft = { text: string, base: string | null, };
 
 export type ErrorInfo = { code: string, detail: string, retry: boolean, };
 
-export type Request = { "method": "hello", contract: number, } | { "method": "recent_projects" } | { "method": "open_project", path: string, } | { "method": "trust_project", project: string, } | { "method": "close_project", project: string, } | { "method": "list_sessions", project: string, } | { "method": "start_session", project: string, approvals: ApprovalMode, kind: SessionKind, origin: string | null, first: string | null, } | { "method": "attach", project: string, session: string, after: Cursor | null, } | { "method": "detach", session: string, } | { "method": "send", session: string, text: string, } | { "method": "answer", session: string, entry: string, accept: boolean, } | { "method": "stop", session: string, } | { "method": "terminate", session: string, } | { "method": "retry", session: string, } | { "method": "end", session: string, } | { "method": "list_documents", project: string, } | { "method": "watch_documents", project: string, } | { "method": "open_document", project: string, path: string, } | { "method": "save_document", project: string, path: string, text: string, base: string | null, } | { "method": "save_draft", project: string, path: string, text: string, base: string | null, } | { "method": "drop_draft", project: string, path: string, };
+export type Request = { "method": "hello", contract: number, } | { "method": "retire", stop: boolean, } | { "method": "list_active" } | { "method": "stop_all" } | { "method": "list_tools" } | { "method": "recent_projects" } | { "method": "open_project", path: string, } | { "method": "trust_project", project: string, } | { "method": "close_project", project: string, } | { "method": "list_sessions", project: string, } | { "method": "start_session", project: string, tool: Tool, approvals: ApprovalMode, kind: SessionKind, origin: string | null, first: string | null, } | { "method": "attach", project: string, session: string, after: Cursor | null, } | { "method": "detach", session: string, } | { "method": "send", session: string, text: string, } | { "method": "answer", session: string, entry: string, accept: boolean, } | { "method": "stop", session: string, } | { "method": "terminate", session: string, } | { "method": "retry", session: string, } | { "method": "end", session: string, } | { "method": "list_documents", project: string, } | { "method": "read_bytes", project: string, path: string, } | { "method": "watch_documents", project: string, } | { "method": "open_document", project: string, path: string, } | { "method": "save_document", project: string, path: string, text: string, base: string | null, } | { "method": "save_draft", project: string, path: string, text: string, base: string | null, } | { "method": "drop_draft", project: string, path: string, } | { "method": "git_status", project: string, } | { "method": "git_log", project: string, skip: number, } | { "method": "git_commit", project: string, commit: string, } | { "method": "git_diff", project: string, path: string, side: Side, };
 
-export type Response = { "type": "done" } | { "type": "projects", projects: Array<Project>, } | { "type": "project", project: Project, trusted: boolean, } | { "type": "sessions", sessions: Array<Session>, } | { "type": "session", session: Session, } | { "type": "documents", documents: Array<Document>, } | { "type": "document", disk: DiskText | null, draft: Draft | null, } | { "type": "saved", version: string, } | { "type": "attached", cursor: Cursor, view: View | null, missed: Array<SessionEvent>, };
+export type Response = { "type": "done" } | { "type": "projects", projects: Array<Project>, } | { "type": "project", project: Project, trusted: boolean, } | { "type": "sessions", sessions: Array<Session>, } | { "type": "session", session: Session, } | { "type": "documents", documents: Array<Document>, } | { "type": "document", disk: DiskText | null, draft: Draft | null, } | { "type": "saved", version: string, } | { "type": "bytes", data: string, } | { "type": "retiring", busy: boolean, } | { "type": "tools", tools: Array<ToolInfo>, } | { "type": "git_status", status: GitStatus | null, } | { "type": "git_log", commits: Array<Commit>, } | { "type": "git_changes", changes: Array<FileChange>, } | { "type": "git_diff", patch: string, cut: boolean, } | { "type": "attached", cursor: Cursor, view: View | null, missed: Array<SessionEvent>, };
 
 export type Project = { id: string, path: string, name: string, };
 
-export type Session = { id: string, title: string, state: SessionState, kind: SessionKind, origin: string | null, };
+export type Session = { id: string, tool: Tool, title: string, state: SessionState, kind: SessionKind, origin: string | null, };
 
 export type ApprovalMode = "tool_settings" | "ask_first";
 
@@ -38,7 +64,7 @@ export type Delivery = "pending" | "delivered" | "failed" | "unknown";
 
 export type Progress = "waiting" | "running" | "completed" | "failed" | "declined" | "unknown";
 
-export type Operation = { "type": "command", command: string, folder: string | null, } | { "type": "files", paths: Array<string>, };
+export type Operation = { "type": "command", command: string, folder: string | null, } | { "type": "files", paths: Array<string>, } | { "type": "other", name: string, detail: string, };
 
 export type Decision = "accepted" | "declined" | "expired";
 

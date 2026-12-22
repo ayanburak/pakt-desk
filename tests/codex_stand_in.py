@@ -22,6 +22,10 @@ import threading
 import time
 import uuid
 
+if "--version" in sys.argv:
+    print("codex-cli 0.177.4")
+    sys.exit()
+
 HOME = os.path.join(os.environ["HOME"], "stand-in")
 lock = threading.Lock()
 answers, stops = {}, {}

@@ -34,6 +34,24 @@ pub fn approvals(from: c::ApprovalMode) -> domain::ApprovalMode {
     }
 }
 
+pub fn tool(from: c::Tool) -> domain::Tool {
+    match from {
+        c::Tool::Codex => domain::Tool::Codex,
+        c::Tool::Claude => domain::Tool::Claude,
+        c::Tool::Antigravity => domain::Tool::Antigravity,
+    }
+}
+
+pub fn side(from: c::Side) -> application::contracts::Side {
+    use application::contracts::Side;
+    match from {
+        c::Side::Staged => Side::Staged,
+        c::Side::Unstaged => Side::Unstaged,
+        c::Side::Untracked => Side::Untracked,
+        c::Side::Commit { commit } => Side::Commit(commit),
+    }
+}
+
 pub fn kind(from: c::SessionKind) -> domain::SessionKind {
     match from {
         c::SessionKind::Lead => domain::SessionKind::Lead,
@@ -42,6 +60,60 @@ pub fn kind(from: c::SessionKind) -> domain::SessionKind {
 }
 
 // --- To the client ---
+
+impl Out<c::Tool> for domain::Tool {
+    fn out(self) -> c::Tool {
+        match self {
+            Self::Codex => c::Tool::Codex,
+            Self::Claude => c::Tool::Claude,
+            Self::Antigravity => c::Tool::Antigravity,
+        }
+    }
+}
+
+impl Out<c::ToolInfo> for (domain::Tool, application::contracts::Capabilities) {
+    fn out(self) -> c::ToolInfo {
+        let (tool, can) = self;
+        c::ToolInfo {
+            tool: tool.out(),
+            version: can.version,
+            tested: can.tested.into(),
+            asks_for_files: can.asks_for_files,
+            closed_questions: can.closed_questions,
+        }
+    }
+}
+
+impl Out<c::GitStatus> for application::contracts::GitStatus {
+    fn out(self) -> c::GitStatus {
+        c::GitStatus { branch: self.branch, changes: all(self.changes) }
+    }
+}
+
+impl Out<c::FileChange> for application::contracts::FileChange {
+    fn out(self) -> c::FileChange {
+        c::FileChange { path: self.path, kind: self.kind.out(), staged: self.staged }
+    }
+}
+
+impl Out<c::ChangeKind> for application::contracts::ChangeKind {
+    fn out(self) -> c::ChangeKind {
+        match self {
+            Self::Added => c::ChangeKind::Added,
+            Self::Modified => c::ChangeKind::Modified,
+            Self::Deleted => c::ChangeKind::Deleted,
+            Self::Renamed => c::ChangeKind::Renamed,
+            Self::Untracked => c::ChangeKind::Untracked,
+            Self::Conflicted => c::ChangeKind::Conflicted,
+        }
+    }
+}
+
+impl Out<c::Commit> for application::contracts::Commit {
+    fn out(self) -> c::Commit {
+        c::Commit { id: self.id, author: self.author, time: self.time, subject: self.subject, refs: self.refs }
+    }
+}
 
 impl Out<c::SessionKind> for domain::SessionKind {
     fn out(self) -> c::SessionKind {
@@ -85,7 +157,7 @@ impl Out<c::Project> for domain::Project {
 
 impl Out<c::Session> for domain::Session {
     fn out(self) -> c::Session {
-        c::Session { id: self.id.0, title: self.title, state: self.state.out(), kind: self.kind.out(), origin: self.origin }
+        c::Session { id: self.id.0, tool: self.tool.out(), title: self.title, state: self.state.out(), kind: self.kind.out(), origin: self.origin }
     }
 }
 
@@ -126,6 +198,7 @@ impl Out<c::Operation> for domain::Operation {
         match self {
             Self::Command { command, folder } => c::Operation::Command { command, folder },
             Self::Files { paths } => c::Operation::Files { paths },
+            Self::Other { name, detail } => c::Operation::Other { name, detail },
         }
     }
 }

@@ -70,12 +70,14 @@ fn read(pid: u32, tag: &[u8]) -> Option<TaggedProcess> {
     if !environment.split(|b| *b == 0).any(|part| part == tag) {
         return None;
     }
+    let name = |part: &[u8]| part.split(|b| *b == b'=').next().map(|n| String::from_utf8_lossy(n).into_owned());
     let line = fs::read(format!("/proc/{pid}/cmdline")).ok()?;
     Some(TaggedProcess {
         pid,
         born: born(pid)?,
         name: fs::read_to_string(format!("/proc/{pid}/comm")).ok()?.trim_end().into(),
         program: fs::read_link(format!("/proc/{pid}/exe")).ok().map(|p| p.to_string_lossy().into_owned()),
+        variables: environment.split(|b| *b == 0).filter_map(name).collect(),
         command: String::from_utf8_lossy(&line).replace('\0', " ").trim_end().into(),
     })
 }

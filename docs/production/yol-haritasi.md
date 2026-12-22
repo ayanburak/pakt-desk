@@ -45,3 +45,5 @@ M1 was completed on 2026-12-22 after the owner tried the window. It took a littl
 M2 was completed on the same date after the owner tried the window. Building it took about half an hour. Documents can be edited as formatted text or source, saved without touching other lines and compared when an agent changed them meanwhile. Selected text can go to the lead agent or to a side question.
 
 Automated tests cover both milestones with a stand-in, and short live sessions confirmed them with Codex 0.177.4. The [design and proof gate](kapilar/03-tasarim-ve-kanit.md) was approved on the same date, and M3 began.
+
+M3 was built on 2026-12-22 in about an hour and a half, and the owner tried the window on the same date. Codex, Claude Code and Antigravity can lead a session, all files of a project open in tabs, code can be edited, the Git view shows changes and history, closing during work offers three choices and a newer window replaces an older core. Tests cover all three tools with stand-ins, and short live sessions confirmed Claude Code 2.1.356 and Antigravity 1.6.2.

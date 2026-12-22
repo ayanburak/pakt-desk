@@ -22,6 +22,9 @@ use tokio::time::sleep;
 const QUEUE: usize = 1024;
 const TRIES: u32 = 100;
 const PAUSE: Duration = Duration::from_millis(50);
+const PATIENCE: Duration = Duration::from_secs(8);
+// They tune the web engine of the window. Commands of an agent must not inherit them.
+const PRIVATE: [&str; 3] = ["WEBKIT_", "JSC_", "__EGL_VENDOR_LIBRARY_FILENAMES"];
 
 type Waiting = Arc<Mutex<Option<HashMap<u64, oneshot::Sender<Reply>>>>>;
 
@@ -32,8 +35,14 @@ pub struct Connection {
     last: AtomicU64,
 }
 
-/// Connects to a running core. The receiver ends when the connection is lost.
+/// Connects to a running core of the same contract. The receiver ends when the connection is lost.
 pub async fn connect(places: &Locations) -> Result<(Connection, Receiver<Event>), ErrorInfo> {
+    let (connection, events) = reach(places).await?;
+    connection.request(Request::Hello { contract: CONTRACT }).await?;
+    Ok((connection, events))
+}
+
+async fn reach(places: &Locations) -> Result<(Connection, Receiver<Event>), ErrorInfo> {
     let (input, output) = UnixStream::connect(places.socket()).await.map_err(|e| lost(e.to_string()))?.into_split();
     let waiting: Waiting = Arc::new(Mutex::new(Some(HashMap::new())));
     let (tx, events) = channel(QUEUE);
@@ -58,9 +67,24 @@ pub async fn connect(places: &Locations) -> Result<(Connection, Receiver<Event>)
         }
         answers.lock().unwrap().take();
     });
-    let connection = Connection { output: Gate::new(output), waiting, last: AtomicU64::new(0) };
-    connection.request(Request::Hello { contract: CONTRACT }).await?;
-    Ok((connection, events))
+    Ok((Connection { output: Gate::new(output), waiting, last: AtomicU64::new(0) }, events))
+}
+
+/// Asks a core of another contract to leave and waits until it did.
+///
+/// A core that works finishes first. One that is too old to understand the wish closes the
+/// connection, and then leaves by itself soon after its last client.
+/// With stop the work is stopped instead.
+pub async fn retire(places: &Locations, stop: bool) -> Result<(), ErrorInfo> {
+    let mut asked = false;
+    loop {
+        match reach(places).await {
+            Err(_) => return Ok(()),
+            // Each visit keeps an old core alive, so it is left alone longer than its own patience.
+            Ok((connection, _events)) => asked |= connection.request(Request::Retire { stop }).await.is_ok(),
+        }
+        sleep(if asked { PAUSE * 10 } else { PATIENCE }).await;
+    }
 }
 
 /// Connects to the core and starts the given program first when none is running.
@@ -70,7 +94,11 @@ pub async fn start_and_connect(places: &Locations, program: &Path) -> Result<(Co
         done => return done,
     }
     let failed = |detail: String| ErrorInfo { code: "core_not_started".into(), detail, retry: true };
-    let mut child = Command::new(program).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(|e| failed(e.to_string()))?;
+    let mut command = Command::new(program);
+    for (name, _) in std::env::vars_os().filter(|(name, _)| PRIVATE.iter().any(|p| name.as_encoded_bytes().starts_with(p.as_bytes()))) {
+        command.env_remove(name);
+    }
+    let mut child = command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(|e| failed(e.to_string()))?;
     for _ in 0..TRIES {
         sleep(PAUSE).await;
         match connect(places).await {

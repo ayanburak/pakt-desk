@@ -36,6 +36,7 @@ CREATE INDEX entries_session ON entries(session, seq);",
     "ALTER TABLE sessions ADD COLUMN kind TEXT NOT NULL DEFAULT 'lead';
 ALTER TABLE sessions ADD COLUMN origin TEXT;
 CREATE TABLE drafts (path TEXT PRIMARY KEY, base TEXT, text TEXT NOT NULL, saved TEXT NOT NULL) STRICT;",
+    "ALTER TABLE sessions ADD COLUMN tool TEXT NOT NULL DEFAULT 'codex';",
 ];
 // Times are stored in UTC.
 const NOW: &str = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')";
@@ -144,15 +145,18 @@ impl SessionStore for Storage {
     fn sessions(&self, project: &ProjectId) -> Result<Vec<Session>, Failure> {
         let shared = self.project(project)?;
         let db = shared.lock().unwrap();
-        let mut query = db.prepare("SELECT id, source, title, state, approvals, kind, origin FROM sessions ORDER BY used DESC").map_err(failed)?;
+        let mut query = db.prepare("SELECT id, source, title, state, approvals, kind, origin, tool FROM sessions ORDER BY used DESC").map_err(failed)?;
         let rows = query
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get::<_, String>(3)?, r.get::<_, String>(4)?, r.get::<_, String>(5)?, r.get(6)?)))
+            .query_map([], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get::<_, String>(3)?, r.get::<_, String>(4)?, r.get::<_, String>(5)?, r.get(6)?, r.get::<_, String>(7)?))
+            })
             .map_err(failed)?;
         rows.map(|row| {
-            let (id, source, title, state, approvals, kind, origin) = row.map_err(failed)?;
+            let (id, source, title, state, approvals, kind, origin, tool) = row.map_err(failed)?;
             Ok(Session {
                 id: SessionId(id),
                 project: project.clone(),
+                tool: serde_json::from_value(tool.into()).map_err(failed)?,
                 source,
                 title,
                 state: serde_json::from_value(state.into()).map_err(failed)?,
@@ -165,15 +169,24 @@ impl SessionStore for Storage {
     }
 
     fn save_session(&self, session: &Session) -> Result<(), Failure> {
-        let words = json!({ "state": session.state, "approvals": session.approvals, "kind": session.kind });
+        let words = json!({ "state": session.state, "approvals": session.approvals, "kind": session.kind, "tool": session.tool });
         let text = format!(
-            "INSERT INTO sessions (id, source, title, state, approvals, kind, origin, created, used) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, {NOW}, {NOW}) ON CONFLICT(id) DO UPDATE SET source = ?2, title = ?3, state = ?4, used = {NOW}"
+            "INSERT INTO sessions (id, source, title, state, approvals, kind, origin, tool, created, used) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, {NOW}, {NOW}) ON CONFLICT(id) DO UPDATE SET source = ?2, title = ?3, state = ?4, used = {NOW}"
         );
         let shared = self.project(&session.project)?;
         let db = shared.lock().unwrap();
         db.execute(
             &text,
-            params![session.id.0, session.source, session.title, word("state", &words), word("approvals", &words), word("kind", &words), session.origin],
+            params![
+                session.id.0,
+                session.source,
+                session.title,
+                word("state", &words),
+                word("approvals", &words),
+                word("kind", &words),
+                session.origin,
+                word("tool", &words)
+            ],
         )
         .map(drop)
         .map_err(failed)
@@ -239,12 +252,13 @@ impl DraftStore for Storage {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use domain::{ApprovalMode, Delivery, SessionKind, SessionState};
+    use domain::{ApprovalMode, Delivery, SessionKind, SessionState, Tool};
 
     fn session() -> Session {
         Session {
             id: SessionId("s".into()),
             project: ProjectId("p".into()),
+            tool: Tool::Claude,
             source: None,
             title: "Merhaba".into(),
             state: SessionState::AwaitingApproval,
@@ -282,7 +296,7 @@ mod tests {
         old.execute("INSERT INTO sessions VALUES ('s', NULL, 't', 'ready', 'tool_settings', '', '')", []).unwrap();
         drop(old);
         let read = Storage::open(folder.path()).unwrap().sessions(&ProjectId("p".into())).unwrap();
-        assert_eq!((read[0].kind, &read[0].origin), (SessionKind::Lead, &None));
+        assert_eq!((read[0].kind, read[0].tool, &read[0].origin), (SessionKind::Lead, Tool::Codex, &None));
         assert!(path.with_extension("v1.db").exists());
     }
 

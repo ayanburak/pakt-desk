@@ -8,13 +8,15 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Start, Trust } from "../features/start/start";
 import type { ErrorInfo, Event, Project } from "../shared/contract";
-import { ask, chooseFolder, connect, type Listen, startFolder, toError } from "../shared/core";
+import { ask, chooseFolder, connect, type Listen, renew, startFolder, toError } from "../shared/core";
 import { Problem } from "../shared/problem";
 import { text } from "../shared/text";
+import { Closing } from "./closing";
 import { Workspace } from "./workspace";
 
 type Place =
   | { at: "connecting" }
+  | { at: "renewing"; stopping: boolean }
   | { at: "lost"; error: ErrorInfo | null }
   | { at: "start"; recent: Project[] }
   | { at: "trust"; project: Project }
@@ -55,11 +57,20 @@ export function App() {
 
   const begin = useCallback(async () => {
     setPlace({ at: "connecting" });
-    try {
-      await connect(
+    const reach = () =>
+      connect(
         (events) => listeners.current.forEach((listener) => void listener(events)),
         () => setPlace({ at: "lost", error: null }),
       );
+    try {
+      await reach().catch(async (problem) => {
+        if (toError(problem).code !== "contract_mismatch") throw problem;
+        // An update left an older core behind. It finishes its work, then the new one starts.
+        setPlace({ at: "renewing", stopping: false });
+        await renew(false);
+        setPlace({ at: "connecting" });
+        await reach();
+      });
       if (folder.current) await open(folder.current);
       else await showStart();
     } catch (problem) {
@@ -80,8 +91,25 @@ export function App() {
 
   return (
     <>
+      <Closing />
       {error && <Problem {...error} onClose={() => setError(null)} />}
       {place.at === "connecting" && <p className="card soft">{text("core.connecting")}</p>}
+      {place.at === "renewing" && (
+        <main className="card">
+          <h1>{text("renewing.title")}</h1>
+          <p>{text("renewing.text")}</p>
+          <button
+            type="button"
+            disabled={place.stopping}
+            onClick={() => {
+              setPlace({ at: "renewing", stopping: true });
+              guard(renew(true));
+            }}
+          >
+            {text(place.stopping ? "chat.stopping" : "renewing.stop")}
+          </button>
+        </main>
+      )}
       {place.at === "lost" && (
         <main className="card">
           {place.error ? <Problem {...place.error} /> : <p>{text("core.lost")}</p>}

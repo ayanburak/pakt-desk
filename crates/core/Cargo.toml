@@ -15,6 +15,7 @@ path = "../../tests/flow.rs"
 
 [dependencies]
 application.workspace = true
+base64.workspace = true
 client.workspace = true
 domain.workspace = true
 infrastructure.workspace = true

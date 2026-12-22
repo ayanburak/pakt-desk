@@ -20,6 +20,7 @@ Status — **Approved**
 | 12 | Saving documents | Write a new file beside the old one and swap the names, after comparing the file with the version the edit began with. | This applies [quality decision 10](../product/gereksinimler.md) and never overwrites a change made by an agent. | Delegated |
 | 13 | Unsaved text | Store unsaved text in the project database one second after an edit, never in the project folder. | This applies [quality decision 9](../product/gereksinimler.md) without adding files to the project. | Delegated |
 | 14 | Line endings | Keep the line endings of a file, including mixed ones. | A small edit must not change every other line. | Delegated |
+| 15 | Tool of a session | Store with each session which tool leads it, and treat earlier sessions as Codex sessions. | The history of a conversation can only be read with the tool that holds it. | Delegated |
 
 Codex keeps no output for an interrupted command, so that output is gone after a core restart.
 

@@ -10,7 +10,10 @@ test.each([
   ["../../secret.md", "docs/a.md", { to: "nowhere" }],
   ["/etc/plan.md", null, { to: "nowhere" }],
   ["javascript:alert(1)", null, { to: "nowhere" }],
-  ["main.rs", null, { to: "nowhere" }],
+  ["src/main.rs#L12", null, { to: "document", path: "src/main.rs" }],
+  ["file:///work/notes/docs/plan.md", null, { to: "document", path: "docs/plan.md" }],
+  ["file:///etc/hostname", null, { to: "nowhere" }],
+  ["/work/notes/", null, { to: "nowhere" }],
 ])("%s from %s", (target, from, goal) => {
   expect(goalOf(target, root, from)).toEqual(goal);
 });

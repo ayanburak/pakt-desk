@@ -3,14 +3,17 @@
 //!
 //! description: Starts, finds and controls the sessions of all open projects.
 
-use crate::contracts::{ProcessHost, ProviderAdapter, SessionStore};
+use crate::contracts::{Adapters, Capabilities, ProcessHost, SessionStore};
 use crate::runner::{self, Handle, Order, Tools};
 use crate::timeline::{Attached, Cursor};
 use crate::{Failure, Workspace, new_id};
-use domain::{ApprovalMode, Decision, EntryId, ProjectId, Session, SessionId, SessionKind, SessionState};
+use domain::{ApprovalMode, Decision, EntryId, ProjectId, Session, SessionId, SessionKind, SessionState, Tool};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use tokio::sync::oneshot;
+use tokio::time::{Duration, timeout};
+
+const STOP_LIMIT: Duration = Duration::from_secs(15);
 
 /// Entry point for everything a client can do with a session.
 pub struct Sessions {
@@ -23,6 +26,7 @@ pub struct Sessions {
 
 /// What a client wants to start.
 pub struct NewSession {
+    pub tool: Tool,
     pub approvals: ApprovalMode,
     pub kind: SessionKind,
     pub origin: Option<String>,
@@ -30,14 +34,8 @@ pub struct NewSession {
 }
 
 impl Sessions {
-    pub fn new(
-        workspace: Arc<Workspace>,
-        store: Arc<dyn SessionStore>,
-        provider: Arc<dyn ProviderAdapter>,
-        processes: Arc<dyn ProcessHost>,
-        aside: String,
-    ) -> Self {
-        Sessions { workspace, tools: Arc::new(Tools { store, provider, processes }), running: Mutex::default(), aside }
+    pub fn new(workspace: Arc<Workspace>, store: Arc<dyn SessionStore>, adapters: Adapters, processes: Arc<dyn ProcessHost>, aside: String) -> Self {
+        Sessions { workspace, tools: Arc::new(Tools { store, adapters, processes }), running: Mutex::default(), aside }
     }
 
     /// Lists the sessions of an open project, the most recently used first.
@@ -54,12 +52,54 @@ impl Sessions {
         Ok(list)
     }
 
+    /// Reports what each tool supports. The tools are asked at the same time.
+    pub async fn tools(&self) -> Vec<(Tool, Capabilities)> {
+        let mut asked = Vec::new();
+        for tool in [Tool::Codex, Tool::Claude, Tool::Antigravity] {
+            if let Ok(adapter) = self.tools.adapter(tool) {
+                asked.push((tool, tokio::spawn(async move { adapter.capabilities().await })));
+            }
+        }
+        let mut found = Vec::new();
+        for (tool, answer) in asked {
+            if let Ok(capabilities) = answer.await {
+                found.push((tool, capabilities));
+            }
+        }
+        found
+    }
+
+    /// Lists the sessions of all projects that work right now.
+    pub fn active(&self) -> Vec<Session> {
+        self.running.lock().unwrap().values().map(|h| h.session.borrow().clone()).filter(|s| s.state.is_active()).collect()
+    }
+
+    /// Stops every session and ends the commands their agents leave behind.
+    ///
+    /// Nobody watches afterwards, so a command that survived its agent would stay unnoticed.
+    pub async fn stop_all(&self) {
+        let active = self.active();
+        for session in &active {
+            // A session that ends meanwhile has nothing to stop, which is what was wanted.
+            let _ = self.stop(&session.id).await;
+        }
+        for session in active {
+            let state = self.running.lock().unwrap().get(&session.id).map(|h| h.session.clone());
+            if let Some(mut state) = state {
+                let _ = timeout(STOP_LIMIT, state.wait_for(|s| !s.state.is_active())).await;
+            }
+            let left = runner::leftovers(self.tools.clone(), session).await;
+            self.tools.processes.terminate(&left).await;
+        }
+    }
+
     /// Creates a session and starts its agent. The project must be trusted.
     pub fn start(&self, project: &ProjectId, new: NewSession) -> Result<Session, Failure> {
         let project = self.workspace.trusted(project)?;
         let session = Session {
             id: SessionId(new_id()),
             project: project.id,
+            tool: new.tool,
             source: None,
             title: String::new(),
             state: SessionState::Starting,

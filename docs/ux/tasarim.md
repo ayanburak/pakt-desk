@@ -33,6 +33,11 @@ Reading comes first. Colour carries meaning, spacing separates content and contr
 | Text on primary action | `#ffffff` | `#1b1b1d` |
 | Selected item | `#ffe45c` | `#4b4415` |
 | Marked text and user message | `#fff0a0` | `#5c5317` |
+| Text and number in code | `#8a5a00` | `#e3c078` |
+| Added line | `#1f7a3d` | `#7fd19a` |
+| Removed line | `#b3261e` | `#f2a19a` |
+
+The last three were added with code files and the Git view and are delegated decisions. Code shows keywords in bold and comments in the secondary colour. Added and removed lines also carry a plus or minus sign.
 
 ## Shape and type
 

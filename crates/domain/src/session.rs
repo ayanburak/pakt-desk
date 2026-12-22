@@ -14,6 +14,7 @@ use std::fmt;
 pub struct Session {
     pub id: SessionId,
     pub project: ProjectId,
+    pub tool: Tool,
     pub source: Option<String>,
     pub title: String,
     pub state: SessionState,
@@ -21,6 +22,15 @@ pub struct Session {
     pub kind: SessionKind,
     /// Document the session was started from.
     pub origin: Option<String>,
+}
+
+/// An AI tool the application can control.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Tool {
+    Codex,
+    Claude,
+    Antigravity,
 }
 
 /// What a session is for.

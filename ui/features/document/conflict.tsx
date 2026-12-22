@@ -24,7 +24,7 @@ export default function Conflict({ document: file, disk }: { document: OpenDocum
       a: {
         doc: file.text,
         extensions: [
-          base,
+          base(file.path),
           EditorView.contentAttributes.of({ "aria-label": text("documents.editor") }),
           // The merged text is unsaved work like any other and gets the same protection.
           EditorView.updateListener.of((update) => {
@@ -32,7 +32,7 @@ export default function Conflict({ document: file, disk }: { document: OpenDocum
           }),
         ],
       },
-      b: { doc: disk, extensions: [base, EditorState.readOnly.of(true)] },
+      b: { doc: disk, extensions: [base(file.path), EditorState.readOnly.of(true)] },
       revertControls: "b-to-a",
       renderRevertControl: () => {
         const button = document.createElement("button");

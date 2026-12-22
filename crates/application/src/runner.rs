@@ -10,10 +10,10 @@
 // NOTE: Storage calls block for a short time. They write a few small rows to a local file, which
 // takes less than handing the work to another thread.
 
-use crate::contracts::{AgentEvent, AgentLink, Connection, OpenRequest, PastItem, ProcessHost, ProviderAdapter, SessionStore, TurnEnd};
+use crate::contracts::{Adapters, AgentEvent, AgentLink, Connection, OpenRequest, PastItem, ProcessHost, ProviderAdapter, SessionStore, TurnEnd};
 use crate::timeline::{Attached, Change, Cursor, Timeline, View};
 use crate::{Failure, new_id};
-use domain::{Approval, Body, Decision, Delivery, Entry, EntryId, Leftover, Progress, Session, SessionState};
+use domain::{Approval, Body, Decision, Delivery, Entry, EntryId, Leftover, Progress, Session, SessionState, Tool};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
@@ -33,8 +33,14 @@ type Outcome = Result<(), Failure>;
 /// What a session needs from outside.
 pub(crate) struct Tools {
     pub store: Arc<dyn SessionStore>,
-    pub provider: Arc<dyn ProviderAdapter>,
+    pub adapters: Adapters,
     pub processes: Arc<dyn ProcessHost>,
+}
+
+impl Tools {
+    pub fn adapter(&self, tool: Tool) -> Result<Arc<dyn ProviderAdapter>, Failure> {
+        self.adapters.get(&tool).cloned().ok_or_else(|| Failure::safe("agent_not_started", "this tool is not supported"))
+    }
 }
 
 pub(crate) enum Order {
@@ -104,11 +110,18 @@ pub(crate) fn restore(tools: Arc<Tools>, folder: String, mut session: Session) -
             tools.store.save_entry(&session, entry)?;
         }
     }
-    let source = session.source.clone();
+    // Without a message the tool has nothing to remember.
+    let source = session.source.clone().filter(|_| !entries.is_empty());
+    let tool = session.tool;
     let (handle, runner, orders) = build(tools, folder, session, entries);
     if let Some(source) = source {
         let (tools, folder) = (runner.tools.clone(), runner.folder.clone());
-        runner.later(async move { Order::Past(tools.provider.history(&folder, &source).await) });
+        runner.later(async move {
+            Order::Past(match tools.adapter(tool) {
+                Ok(adapter) => adapter.history(&folder, &source).await,
+                Err(failure) => Err(failure),
+            })
+        });
     }
     runner.scan();
     tokio::spawn(runner.run(orders));
@@ -257,10 +270,10 @@ impl Runner {
 
     // Allowed during a turn as well, the list holds only commands from before it.
     fn terminate(&mut self) -> Outcome {
-        let (list, tools, id) = (self.line.view.leftovers.clone(), self.tools.clone(), self.session.borrow().id.clone());
+        let (list, tools, session) = (self.line.view.leftovers.clone(), self.tools.clone(), self.session.borrow().clone());
         self.later(async move {
             tools.processes.terminate(&list).await;
-            Order::Found(leftovers(tools, id).await)
+            Order::Found(leftovers(tools, session).await)
         });
         Ok(())
     }
@@ -296,9 +309,14 @@ impl Runner {
             approvals: session.approvals,
             kind: session.kind,
         };
+        let adapter = self.tools.adapter(session.tool);
         drop(session);
-        let tools = self.tools.clone();
-        self.later(async move { Order::Opened(tools.provider.open(request).await) });
+        self.later(async move {
+            Order::Opened(match adapter {
+                Ok(adapter) => adapter.open(request).await,
+                Err(failure) => Err(failure),
+            })
+        });
     }
 
     fn opened(&mut self, result: Result<Connection, Failure>) {
@@ -454,8 +472,8 @@ impl Runner {
     // --- Leftover commands ---
 
     fn scan(&self) {
-        let (tools, id) = (self.tools.clone(), self.session.borrow().id.clone());
-        self.later(async move { Order::Found(leftovers(tools, id).await) });
+        let (tools, session) = (self.tools.clone(), self.session.borrow().clone());
+        self.later(async move { Order::Found(leftovers(tools, session).await) });
     }
 
     // During a turn new commands are expected, so only the known ones are checked and the full
@@ -481,9 +499,14 @@ impl Runner {
         };
         let unsure: Vec<EntryId> =
             self.line.view.entries.iter().filter(|e| matches!(e.body, Body::User { delivery: Delivery::Unknown, .. })).map(|e| e.id.clone()).collect();
+        // A history without IDs proves nothing, then the message stays uncertain.
+        let certain = !items.iter().any(|i| matches!(i, PastItem::User { sent_as: None }));
         for id in unsure {
-            let arrived = items.iter().any(|i| matches!(i, PastItem::User { sent_as: Some(s) } if *s == id.0));
-            self.mark(&id, if arrived { Delivery::Delivered } else { Delivery::Failed });
+            if items.iter().any(|i| matches!(i, PastItem::User { sent_as: Some(s) } if *s == id.0)) {
+                self.mark(&id, Delivery::Delivered);
+            } else if certain {
+                self.mark(&id, Delivery::Failed);
+            }
         }
         for item in items {
             match item {
@@ -633,10 +656,10 @@ fn notice(code: &str, detail: String) -> Entry {
 }
 
 // Reading the process list touches many small files, so it leaves the shared threads alone.
-async fn leftovers(tools: Arc<Tools>, id: domain::SessionId) -> Vec<Leftover> {
+pub(crate) async fn leftovers(tools: Arc<Tools>, session: Session) -> Vec<Leftover> {
     let find = move || {
-        let mut found = tools.processes.tagged(&id);
-        found.retain(|p| !tools.provider.is_helper(p));
+        let mut found = tools.processes.tagged(&session.id);
+        found.retain(|p| tools.adapter(session.tool).is_ok_and(|a| !a.is_helper(p)));
         found.into_iter().map(|p| Leftover { pid: p.pid, born: p.born, command: p.command }).collect()
     };
     tokio::task::spawn_blocking(find).await.unwrap_or_default()

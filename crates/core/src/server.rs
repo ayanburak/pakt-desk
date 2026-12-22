@@ -5,14 +5,16 @@
 
 use crate::translate::{self, out};
 use application::contracts::Draft;
-use application::{Documents, Failure, NewSession, Sessions, Workspace};
+use application::{Documents, Failure, Git, NewSession, Sessions, Workspace};
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
 use client::{CONTRACT, Call, Frame, Reply, Request, Response};
 use domain::{Decision, EntryId, ProjectId, SessionId};
 use std::collections::HashMap;
 use std::error::Error;
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
@@ -31,17 +33,32 @@ const CHECK: Duration = Duration::from_secs(1);
 struct Shared {
     workspace: Arc<Workspace>,
     sessions: Arc<Sessions>,
-    documents: Arc<Documents>,
+    documents: Documents,
+    git: Git,
     clients: AtomicUsize,
     left: Notify,
+    // A newer client waits for this core to leave. It accepts no new work then.
+    retiring: AtomicBool,
+}
+
+impl Shared {
+    async fn retire(&self, stop: bool) -> Response {
+        tracing::info!(stop, "a newer client asked the core to leave");
+        self.retiring.store(true, Ordering::SeqCst);
+        if stop {
+            self.sessions.stop_all().await;
+        }
+        Response::Retiring { busy: !self.sessions.active().is_empty() }
+    }
 }
 
 /// Serves clients until the core is no longer needed.
-pub async fn serve(path: &Path, workspace: Arc<Workspace>, sessions: Arc<Sessions>, documents: Documents) -> Result<(), Box<dyn Error>> {
+pub async fn serve(path: &Path, workspace: Arc<Workspace>, sessions: Arc<Sessions>, documents: Documents, git: Git) -> Result<(), Box<dyn Error>> {
     // The lock proves that no other core lives, so the file is a remainder of a crash.
     let _ = std::fs::remove_file(path);
     let door = UnixListener::bind(path)?;
-    let shared = Arc::new(Shared { workspace, sessions, documents: Arc::new(documents), clients: AtomicUsize::new(0), left: Notify::new() });
+    let (clients, left, retiring) = (AtomicUsize::new(0), Notify::new(), AtomicBool::new(false));
+    let shared = Arc::new(Shared { workspace, sessions, documents, git, clients, left, retiring });
     let user = rustix::process::getuid().as_raw();
     let (mut term, mut int) = (signal(SignalKind::terminate())?, signal(SignalKind::interrupt())?);
     let (mut clock, mut alone_since) = (interval(CHECK), Some(Instant::now()));
@@ -67,8 +84,12 @@ pub async fn serve(path: &Path, workspace: Arc<Workspace>, sessions: Arc<Session
                     alone_since = Some(Instant::now());
                 }
             }
-            _ = clock.tick(), if alone_since.is_some() => {
-                if alone_since.is_some_and(|since| since.elapsed() > GRACE) && rest(&shared) {
+            _ = clock.tick() => {
+                if shared.retiring.load(Ordering::SeqCst) {
+                    if shared.sessions.active().is_empty() {
+                        break;
+                    }
+                } else if alone_since.is_some_and(|since| since.elapsed() > GRACE) && rest(&shared) {
                     break;
                 }
             }
@@ -116,12 +137,21 @@ async fn talk(stream: UnixStream, shared: &Shared) {
         };
         tracing::debug!(id, kind = kind(&request), "request");
         let answer = match request {
+            Request::Retire { stop } => Ok(shared.retire(stop).await),
+            Request::Hello { .. } if shared.retiring.load(Ordering::SeqCst) => Err(Failure::new("contract_mismatch", "the running core is about to leave")),
             Request::Hello { contract } if contract == CONTRACT => {
                 greeted = true;
                 Ok(Response::Done)
             }
-            Request::Hello { .. } => Err(Failure::new("contract_mismatch", format!("the running core uses contract {CONTRACT}"))),
+            // An older window must not end the core of a newer one.
+            Request::Hello { contract } => {
+                let code = if contract < CONTRACT { "window_outdated" } else { "contract_mismatch" };
+                Err(Failure::new(code, format!("the running core uses contract {CONTRACT}")))
+            }
             _ if !greeted => Err(Failure::safe("contract_mismatch", "the first request must be hello")),
+            Request::StartSession { .. } | Request::Send { .. } if shared.retiring.load(Ordering::SeqCst) => {
+                Err(Failure::safe("core_retiring", "a newer window waits for this core to leave"))
+            }
             Request::Attach { project, session, after } => {
                 let (project, session) = (ProjectId(project), SessionId(session));
                 match shared.sessions.attach(&project, &session, after.map(translate::cursor)).await {
@@ -239,8 +269,14 @@ async fn handle(request: Request, shared: &Shared) -> Result<Response, Failure> 
             Ok(Response::Done)
         }
         Request::ListSessions { project } => Ok(Response::Sessions { sessions: sessions.list(&ProjectId(project))?.into_iter().map(out).collect() }),
-        Request::StartSession { project, approvals, kind, origin, first } => {
-            let new = NewSession { approvals: translate::approvals(approvals), kind: translate::kind(kind), origin, first };
+        Request::ListActive => Ok(Response::Sessions { sessions: sessions.active().into_iter().map(out).collect() }),
+        Request::StopAll => {
+            sessions.stop_all().await;
+            Ok(Response::Done)
+        }
+        Request::ListTools => Ok(Response::Tools { tools: sessions.tools().await.into_iter().map(out).collect() }),
+        Request::StartSession { project, tool, approvals, kind, origin, first } => {
+            let new = NewSession { tool: translate::tool(tool), approvals: translate::approvals(approvals), kind: translate::kind(kind), origin, first };
             sessions.start(&ProjectId(project), new).map(|s| Response::Session { session: out(s) })
         }
         Request::ListDocuments { project } => {
@@ -252,6 +288,22 @@ async fn handle(request: Request, shared: &Shared) -> Result<Response, Failure> 
         }
         Request::SaveDraft { project, path, text, base } => shared.documents.save_draft(&ProjectId(project), path, Draft { text, base }).await.map(done),
         Request::DropDraft { project, path } => shared.documents.drop_draft(&ProjectId(project), path).await.map(done),
+        Request::ReadBytes { project, path } => {
+            shared.documents.bytes(&ProjectId(project), path).await.map(|bytes| Response::Bytes { data: STANDARD.encode(bytes) })
+        }
+        Request::GitStatus { project } => shared.git.status(&ProjectId(project)).await.map(|status| Response::GitStatus { status: status.map(out) }),
+        Request::GitLog { project, skip } => {
+            let commits = shared.git.log(&ProjectId(project), skip as usize).await?;
+            Ok(Response::GitLog { commits: commits.into_iter().map(out).collect() })
+        }
+        Request::GitCommit { project, commit } => {
+            let changes = shared.git.changes(&ProjectId(project), commit).await?;
+            Ok(Response::GitChanges { changes: changes.into_iter().map(out).collect() })
+        }
+        Request::GitDiff { project, path, side } => {
+            let patch = shared.git.diff(&ProjectId(project), path, translate::side(side)).await?;
+            Ok(Response::GitDiff { patch: patch.text, cut: patch.cut })
+        }
         Request::Send { session, text } => sessions.send(&SessionId(session), text).await.map(done),
         Request::Answer { session, entry, accept } => {
             let decision = if accept { Decision::Accepted } else { Decision::Declined };
@@ -261,6 +313,8 @@ async fn handle(request: Request, shared: &Shared) -> Result<Response, Failure> 
         Request::Terminate { session } => sessions.terminate(&SessionId(session)).await.map(done),
         Request::Retry { session } => sessions.retry(&SessionId(session)).await.map(done),
         Request::End { session } => sessions.end(&SessionId(session)).await.map(done),
-        Request::Hello { .. } | Request::Attach { .. } | Request::Detach { .. } | Request::WatchDocuments { .. } => unreachable!("handled by the caller"),
+        Request::Hello { .. } | Request::Retire { .. } | Request::Attach { .. } | Request::Detach { .. } | Request::WatchDocuments { .. } => {
+            unreachable!("handled by the caller")
+        }
     }
 }

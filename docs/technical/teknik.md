@@ -24,6 +24,8 @@ Choose technology against the [performance requirements](../product/gereksinimle
 | 12 | Linux packages | Publish a Debian package and an AppImage first. | One integrates with Ubuntu and the other runs without installation. | Delegated |
 | 13 | Fallback | Reconsider the shell if terminal, Markdown or rendering tests fail on WebKitGTK. | The web interface can largely move to another shell. | Delegated |
 | 14 | Playground isolation | Run executable content in a separate web view with its own rules, processes and memory limit. | [Trial 05](../../experiments/05-playground/README.md) showed that a stuck page freezes the application when it shares its web view. | Delegated |
+| 15 | Drawing | Draw the window without the graphics card and load only the driver of the card that owns the screen. | An open document otherwise exceeds the memory target, and scrolling is equally smooth. | Delegated |
+| 16 | Code languages | Load the highlighting of a language only when a file needs it. | The window should not pay for languages that are never opened. | Delegated |
 
 ## Initial measurement
 
@@ -63,6 +65,38 @@ Measured on 2026-12-22 in headless Chromium against the real core, on the develo
 
 CodeMirror view 6.44.4 stops responding when text is typed directly above a table. The project stays on 6.44.3 until a later version passes the test for this case.
 
+## Open document measurement
+
+Measured on 2026-12-22 in the Tauri window on the development laptop, once per document, with the balanced power profile. A script typed 66 letters, so keyboard and display delay are not included.
+
+| Measure | Target | 5 KB document | 256 KB document |
+|---|---|---|---|
+| Memory with the project open | 300 MB | 276 MB | 278 MB |
+| Memory with the document open | 300 MB | 304 MB | 338 MB |
+| Memory after typing | 300 MB | 314 MB | 349 MB |
+| Open the document | None set | 0.40 seconds | 0.40 seconds |
+| Slowest key | 50 ms | 25 ms | 34 ms |
+
+An open document exceeded the memory target. The next section describes the cause and the result.
+
+## First alpha measurement
+
+Measured on 2026-12-22 in the Tauri window on the development laptop, on mains power with the balanced profile. `tools/measure.py document` opens, scrolls and edits each document once.
+
+| Measure | Target | 5 KB | 256 KB of prose | 256 KB with about 1,700 tables |
+|---|---|---|---|---|
+| Memory with the document open | 300 MB | 250 MB | 285 MB | 279 MB |
+| Memory after typing | 300 MB | 250 MB | 285 MB | 278 MB |
+| Open the document | None set | 0.37 seconds | 0.39 seconds | 0.39 seconds |
+| Slowest key | 50 ms | 17 ms | 27 ms | 25 ms |
+| Median time between frames while scrolling | None set | 8 ms | 8 ms | 8 ms |
+
+Two causes were found. The laptop has two graphics cards, and the window loaded the drivers of both although only one draws the screen. Drawing through the graphics card also kept a second copy of the page. The window now leaves out the unused driver and draws without the card. Turning off the optimizing compiler of the script engine saved memory as well but doubled the time of a key, so it stays on.
+
+The figures move by about 20 MB between runs because the engine frees memory at its own time. A document whose whole 256 KB lie in a single line used 301 to 311 MB and needed up to 148 ms for a key. This case stays open. Machines with one graphics card or another driver were not measured.
+
+`tools/measure.py` ran the package five times. It opened in 0.42 to 0.47 seconds and used 202 to 203 MB at the trust question, with 0.12 percent idle processor use and a package of 5.6 MB. In headless Chromium against the real core, a project with 10,000 files was listed after 0.46 seconds, a change between two tabs took 68 ms in the median and 83 ms at the 95th percentile, and the Git view with 10,000 new files appeared after 0.93 seconds.
+
 ## Required validation
 
-Measure scrolling again on mains power. Measure memory with an open document and typing in the Tauri window. Repeat the measurements with a long conversation in the product, a terminal and a project index.
+Repeat the measurements with a long conversation in the product, a terminal and a project index.

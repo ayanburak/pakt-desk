@@ -2,15 +2,18 @@
  * file: ui/features/document/view.tsx
  * importable: yes
  *
- * description: One open document with its state, its editor and the actions on selected text.
+ * description: One open file with its state, its editor and the actions on selected text.
  */
 
 import { lazy, Suspense, useEffect, useMemo, useReducer, useState } from "react";
 import { type Listen, toError } from "../../shared/core";
+import { onLeave } from "../../shared/leave";
 import { Problem } from "../../shared/problem";
 import { text } from "../../shared/text";
 import { OpenDocument } from "./document";
 import type { Selection } from "./editor";
+import { kindOf } from "./kind";
+import { Picture } from "./picture";
 
 // The editor is the largest part of the page and the window opens without it.
 const Editor = lazy(() => import("./editor"));
@@ -26,10 +29,15 @@ type Props = {
   onFollow: (target: string) => void;
 };
 
-/** Shows a document. It is created again for every path. */
-export function DocumentView({ project, path, listen, onDirty, onAsk, onSend, onFollow }: Props) {
+/** Shows a file the way its kind needs it. It is created again for every path. */
+export function DocumentView(props: Props) {
+  return kindOf(props.path) === "image" ? <Picture {...props} /> : <TextView {...props} />;
+}
+
+function TextView({ project, path, listen, onDirty, onAsk, onSend, onFollow }: Props) {
   const file = useMemo(() => new OpenDocument(project, path), [project, path]);
   const [, redraw] = useReducer((n: number) => n + 1, 0);
+  const markdown = kindOf(path) === "markdown";
   const [formatted, setFormatted] = useState(true);
   const [selection, setSelection] = useState<Selection | null>(null);
   const { phase, dirty, conflict, deleted, error } = file.state;
@@ -43,8 +51,10 @@ export function DocumentView({ project, path, listen, onDirty, onAsk, onSend, on
     // Leaving the window or the document must not cost the last second of typing.
     const leave = () => void file.keep();
     addEventListener("blur", leave);
+    const done = onLeave(file.keep);
     return () => {
       removeEventListener("blur", leave);
+      done();
       stop();
       leave();
       file.onState = () => {};
@@ -89,9 +99,11 @@ export function DocumentView({ project, path, listen, onDirty, onAsk, onSend, on
         <small role="status">{text(dirty ? "documents.unsaved" : "documents.saved")}</small>
         {!conflict && (
           <>
-            <button type="button" className="quiet" onClick={() => setFormatted(!formatted)}>
-              {text(formatted ? "documents.source" : "documents.formatted")}
-            </button>
+            {markdown && (
+              <button type="button" className="quiet" onClick={() => setFormatted(!formatted)}>
+                {text(formatted ? "documents.source" : "documents.formatted")}
+              </button>
+            )}
             <button type="button" disabled={!dirty} title="Ctrl S" onClick={() => void file.save()}>
               {text("documents.save")}
             </button>
@@ -108,7 +120,7 @@ export function DocumentView({ project, path, listen, onDirty, onAsk, onSend, on
         {conflict ? (
           <Conflict document={file} disk={file.other()} />
         ) : (
-          <Editor document={file} formatted={formatted} onSelect={setSelection} onFollow={onFollow} />
+          <Editor document={file} formatted={markdown && formatted} onSelect={setSelection} onFollow={onFollow} />
         )}
       </Suspense>
       {selection && !conflict && (

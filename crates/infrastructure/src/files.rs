@@ -1,7 +1,7 @@
 //! file: crates/infrastructure/src/files.rs
 //! importable: yes
 //!
-//! description: Reads, saves, lists and watches the documents of a project folder.
+//! description: Reads, saves, lists and watches the text files of a project folder.
 
 // NOTE: A save writes a new file beside the old one and then swaps the names. An interruption
 // leaves either the old or the new text and never a part of both. The new file takes over the
@@ -26,7 +26,8 @@ use tokio::sync::mpsc::Sender;
 const LIMIT: u64 = 5 * 1024 * 1024;
 // Agent settings are usually hidden or ignored by Git, but people read and edit them here.
 const KEPT: [&str; 2] = [".claude", ".codex"];
-const SKIPPED: [&str; 3] = ["node_modules", "target", "worktrees"];
+const SKIPPED: [&str; 6] = [".git", ".venv", "__pycache__", "node_modules", "target", "worktrees"];
+const BYTES_LIMIT: u64 = 20 * 1024 * 1024;
 
 static NUMBER: AtomicU64 = AtomicU64::new(0);
 
@@ -34,11 +35,11 @@ static NUMBER: AtomicU64 = AtomicU64::new(0);
 pub struct LocalFiles;
 
 impl ProjectFiles for LocalFiles {
-    fn documents(&self, root: &Path) -> Result<Vec<String>, Failure> {
+    fn list(&self, root: &Path) -> Result<Vec<String>, Failure> {
         let mut found = Vec::new();
         walk(root, |path, folder| {
             if !folder
-                && is_document(path)
+                && !is_temporary(path)
                 && let Some(name) = path.strip_prefix(root).ok().and_then(Path::to_str)
             {
                 found.push(name.to_owned());
@@ -61,6 +62,14 @@ impl ProjectFiles for LocalFiles {
         let version = version(&bytes);
         let text = String::from_utf8(bytes).map_err(|e| Failure::safe("document_unreadable", e))?;
         Ok(Some(DiskText { text, version }))
+    }
+
+    fn bytes(&self, root: &Path, path: &str) -> Result<Vec<u8>, Failure> {
+        let target = resolve(root, path)?;
+        match fs::metadata(&target) {
+            Ok(m) if m.len() > BYTES_LIMIT => Err(Failure::safe("image_large", format!("{} bytes", m.len()))),
+            _ => fs::read(&target).map_err(failed),
+        }
     }
 
     fn write(&self, root: &Path, path: &str, text: &str, base: Option<&str>) -> Result<String, Failure> {
@@ -102,7 +111,7 @@ impl ProjectFiles for LocalFiles {
     fn watch(&self, root: &Path, changed: Sender<()>) -> Result<Box<dyn Watch>, Failure> {
         let watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
             let matters = match event {
-                Ok(event) => !event.kind.is_access() && (event.need_rescan() || event.paths.iter().any(|p| is_document(p) || p.extension().is_none())),
+                Ok(event) => !event.kind.is_access() && (event.need_rescan() || event.paths.iter().any(|p| !is_temporary(p))),
                 Err(_) => true,
             };
             // The queue holds one signal, several changes in a row become one.
@@ -133,13 +142,24 @@ impl Watch for FolderWatch {
                 now.insert(path.to_path_buf());
             }
         });
-        for gone in self.folders.difference(&now) {
+        for gone in self.folders.difference(&now).filter(|f| !f.ends_with(".git")) {
             let _ = self.watcher.unwatch(gone);
         }
         for new in now.difference(&self.folders) {
             if let Err(error) = self.watcher.watch(new, RecursiveMode::NonRecursive) {
                 tracing::warn!(%error, "a folder is not watched");
             }
+        }
+        // A commit changes only files in here. Folders below it hold the content of the repository
+        // and stay out.
+        let repository = self.root.join(".git");
+        if repository.is_dir() {
+            if !self.folders.contains(&repository)
+                && let Err(error) = self.watcher.watch(&repository, RecursiveMode::NonRecursive)
+            {
+                tracing::warn!(%error, "the repository is not watched");
+            }
+            now.insert(repository);
         }
         self.folders = now;
     }
@@ -149,7 +169,10 @@ fn walk(root: &Path, mut visit: impl FnMut(&Path, bool)) {
     let skip = |entry: &ignore::DirEntry| !entry.file_name().to_str().is_some_and(|n| SKIPPED.contains(&n));
     let kept = KEPT.iter().map(|n| root.join(n)).filter(|p| p.is_dir());
     let own = kept.map(|p| WalkBuilder::new(p).standard_filters(false).filter_entry(skip).build());
-    let main = WalkBuilder::new(root).filter_entry(move |e| skip(e) && (e.depth() != 1 || !e.file_name().to_str().is_some_and(|n| KEPT.contains(&n)))).build();
+    let main = WalkBuilder::new(root)
+        .hidden(false)
+        .filter_entry(move |e| skip(e) && (e.depth() != 1 || !e.file_name().to_str().is_some_and(|n| KEPT.contains(&n))))
+        .build();
     for entry in std::iter::once(main).chain(own).flatten().flatten() {
         visit(entry.path(), entry.file_type().is_some_and(|t| t.is_dir()));
     }
@@ -170,8 +193,13 @@ fn sweep(target: &Path) {
     }
 }
 
-fn is_document(path: &Path) -> bool {
-    path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("md") || e.eq_ignore_ascii_case("markdown"))
+// Files that live only for a moment, the ones of a save and the locks of Git.
+fn is_temporary(path: &Path) -> bool {
+    path.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with(".save-") && n.ends_with(".tmp") || n.ends_with(".lock") && in_repository(path))
+}
+
+fn in_repository(path: &Path) -> bool {
+    path.components().any(|c| c.as_os_str() == ".git")
 }
 
 // The real target counts. A link inside the project may point anywhere, following it blindly
@@ -179,7 +207,7 @@ fn is_document(path: &Path) -> bool {
 fn resolve(root: &Path, path: &str) -> Result<PathBuf, Failure> {
     let outside = || Failure::safe("path_outside", path);
     let relative = Path::new(path);
-    if !is_document(relative) || !relative.components().all(|c| matches!(c, Component::Normal(_))) {
+    if path.is_empty() || in_repository(relative) || !relative.components().all(|c| matches!(c, Component::Normal(_))) {
         return Err(outside());
     }
     let root = root.canonicalize().map_err(failed)?;
@@ -308,7 +336,7 @@ mod tests {
         fs::write(home.path().join("real.md"), "x").unwrap();
         symlink(other.path().join("secret.md"), home.path().join("link.md")).unwrap();
         symlink(home.path().join("real.md"), home.path().join("inner.md")).unwrap();
-        for path in ["../x.md", "/etc/x.md", "link.md", "real.txt", ""] {
+        for path in ["../x.md", "/etc/x.md", "link.md", ".git/config", ""] {
             assert_eq!(LocalFiles.read(home.path(), path).unwrap_err().code, "path_outside", "{path}");
         }
         let base = LocalFiles.read(home.path(), "inner.md").unwrap().unwrap().version;
@@ -324,7 +352,10 @@ mod tests {
             fs::create_dir_all(home.path().join(path).parent().unwrap()).unwrap();
             fs::write(home.path().join(path), if path == ".gitignore" { "build\n.claude\n" } else { "x" }).unwrap();
         }
-        assert_eq!(LocalFiles.documents(home.path()).unwrap(), [".claude/docs/plan.md", "a.MD", "docs/B.md"]);
+        let expected = [".claude/docs/plan.md", ".gitignore", ".hidden/x.md", "a.MD", "c.txt", "docs/B.md"];
+        let mut found = LocalFiles.list(home.path()).unwrap();
+        found.sort();
+        assert_eq!(found, expected);
     }
 
     #[test]
@@ -335,6 +366,7 @@ mod tests {
         assert_eq!(LocalFiles.read(home.path(), "a.md").unwrap_err().code, "document_unreadable");
         assert_eq!(LocalFiles.read(home.path(), "b.md").unwrap_err().code, "document_large");
         assert_eq!(LocalFiles.read(home.path(), "none.md").unwrap(), None);
+        assert_eq!(LocalFiles.bytes(home.path(), "a.md").unwrap(), [0xff, 0xfe]);
     }
 
     #[tokio::test]

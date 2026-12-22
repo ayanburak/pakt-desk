@@ -6,6 +6,7 @@
  */
 
 import { Channel, invoke } from "@tauri-apps/api/core";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { open } from "@tauri-apps/plugin-dialog";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import type { ErrorInfo, Event, Request, Response } from "./contract";
@@ -23,6 +24,22 @@ export function connect(onEvents: (events: Event[]) => void, onLost: () => void)
   const signals = new Channel<Signal>();
   signals.onmessage = (signal) => (signal.type === "events" ? onEvents(signal.events) : onLost());
   return invoke("connect", { signals });
+}
+
+/** Waits until a core of an older version is gone. With stop its work ends at once. */
+export const renew = (stop: boolean) => invoke<void>("renew", { stop });
+
+/**
+ * Asks before the window closes.
+ *
+ * @param mayClose - Returns false to keep the window open.
+ * @returns A function that ends the watch.
+ */
+export function beforeClose(mayClose: () => Promise<boolean>): () => void {
+  const watch = getCurrentWindow().onCloseRequested(async (event) => {
+    if (!(await mayClose())) event.preventDefault();
+  });
+  return () => void watch.then((stop) => stop());
 }
 
 /**

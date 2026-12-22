@@ -6,8 +6,9 @@
  */
 
 import { type KeyboardEvent, useEffect, useRef, useState } from "react";
-import type { Request } from "../../shared/contract";
+import type { Request, Tool } from "../../shared/contract";
 import { text } from "../../shared/text";
+import { TOOL_NAMES } from "../../shared/tools";
 import { Conversation } from "./conversation";
 import type { Model } from "./model";
 import { Passage, type Quote } from "./quote";
@@ -18,6 +19,7 @@ export type Spot = { x: number; y: number };
 type Props = {
   quote: Quote | null;
   spot: Spot | null;
+  tool: Tool;
   /** Missing until the first question has been asked. */
   model: Model | null;
   /** True while the messages of an existing question are on their way. */
@@ -31,7 +33,7 @@ const WIDTH = 440;
 const HEIGHT = 460;
 
 /** Asks a question and continues it in the same window. */
-export function Question({ quote, spot, model, waiting, act, onAsk, onClose }: Props) {
+export function Question({ quote, spot, tool, model, waiting, act, onAsk, onClose }: Props) {
   const [draft, setDraft] = useState("");
   const [asking, setAsking] = useState(false);
   const box = useRef<HTMLElement>(null);
@@ -69,7 +71,11 @@ export function Question({ quote, spot, model, waiting, act, onAsk, onClose }: P
       style={{ left, top, width: WIDTH, height: model ? HEIGHT : undefined, maxHeight: HEIGHT }}
     >
       <header className="row">
-        <small>{text("questions.note")}</small>
+        <small>
+          {text("questions.note", { tool: TOOL_NAMES[tool] })}
+          {/* Only Claude Code can be started without any tool of its own. */}
+          {tool !== "claude" && ` ${text("questions.open")}`}
+        </small>
         <button type="button" className="quiet" onClick={onClose}>
           {text("questions.close")}
         </button>

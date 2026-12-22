@@ -1,7 +1,7 @@
 //! file: crates/application/src/documents.rs
 //! importable: yes
 //!
-//! description: Opens and saves the documents of open projects and keeps unsaved text safe.
+//! description: Opens and saves the text files of open projects and keeps unsaved text safe.
 
 // NOTE: The file on disk is the only authority. An edit names the version it began with, so a
 // save can tell whether an agent or another program changed the file meanwhile.
@@ -9,6 +9,7 @@
 use crate::contracts::{DiskText, Draft, DraftStore, ProjectFiles, Watch};
 use crate::{Failure, Workspace};
 use domain::{Project, ProjectId};
+use std::collections::HashSet;
 use std::path::Path;
 use std::sync::Arc;
 use tokio::sync::mpsc::Sender;
@@ -44,8 +45,10 @@ impl Documents {
     pub async fn list(&self, project: &ProjectId) -> Result<Vec<Document>, Failure> {
         self.work(project, |files, drafts, project| {
             let waiting = drafts.drafts(&project.id)?;
-            let mut paths = files.documents(Path::new(&project.path))?;
-            paths.extend(waiting.iter().filter(|d| !paths.contains(d)).cloned().collect::<Vec<_>>());
+            let mut paths = files.list(Path::new(&project.path))?;
+            let known: HashSet<&String> = paths.iter().collect();
+            let new: Vec<String> = waiting.iter().filter(|d| !known.contains(d)).cloned().collect();
+            paths.extend(new);
             Ok(paths.into_iter().map(|path| Document { draft: waiting.contains(&path), path }).collect())
         })
         .await
@@ -63,6 +66,11 @@ impl Documents {
             Ok(Opened { disk, draft })
         })
         .await
+    }
+
+    /// Reads a file that is no text, such as an image.
+    pub async fn bytes(&self, project: &ProjectId, path: String) -> Result<Vec<u8>, Failure> {
+        self.work(project, move |files, _, project| files.bytes(Path::new(&project.path), &path)).await
     }
 
     /// Writes the text to disk and returns its version.

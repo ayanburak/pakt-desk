@@ -10,6 +10,6 @@ mod connection;
 mod contract;
 mod locations;
 
-pub use connection::{Connection, connect, start_and_connect};
+pub use connection::{Connection, connect, retire, start_and_connect};
 pub use contract::*;
 pub use locations::{APP_ID, Locations};

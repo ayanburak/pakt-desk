@@ -10,7 +10,7 @@ let editor: EditorView;
 afterEach(() => editor.destroy());
 
 function show(doc: string) {
-  editor = new EditorView({ doc, extensions: [base, preview], parent: document.body });
+  editor = new EditorView({ doc, extensions: [base("a.md"), preview], parent: document.body });
   return editor;
 }
 const press = (cell: HTMLElement, key: string, ctrlKey = false) => {

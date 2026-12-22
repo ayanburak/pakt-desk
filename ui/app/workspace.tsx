@@ -2,13 +2,15 @@
  * file: ui/app/workspace.tsx
  * importable: yes
  *
- * description: An open project with its documents on the left, the text in the middle and the lead conversation on the right.
+ * description: An open project with its files on the left, tabs in the middle and the lead conversation on the right.
  */
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { Selection } from "../features/document/editor";
 import { DocumentList, useDocuments } from "../features/document/list";
+import { forgetPlace } from "../features/document/places";
 import { DocumentView } from "../features/document/view";
+import { GitView } from "../features/git/view";
 import { Conversation } from "../features/session/conversation";
 import { Question, type Spot } from "../features/session/question";
 import { type Quote, withQuote } from "../features/session/quote";
@@ -21,7 +23,9 @@ import { useMemory } from "../shared/memory";
 import { Problem } from "../shared/problem";
 import { Split } from "../shared/split";
 import { text } from "../shared/text";
+import { TOOL_NAMES } from "../shared/tools";
 import { goalOf } from "./links";
+import { GIT, Tabs } from "./tabs";
 
 type Aside = { quote: Quote | null; spot: Spot | null; session: string | null };
 
@@ -33,7 +37,8 @@ const SMALL = "(max-width: 720px)";
 export function Workspace({ project, listen, onClose }: { project: Project; listen: Listen; onClose: () => void }) {
   const { list, models, error, dismiss, attach, act, start } = useSessions(project.id, listen);
   const documents = useDocuments(project.id, listen);
-  const [current, setCurrent] = useMemory<string | null>(`document:${project.id}`, null);
+  const [tabs, setTabs] = useMemory<string[]>(`tabs:${project.id}`, []);
+  const [front, setFront] = useMemory<string | null>(`tab:${project.id}`, null);
   const [unsaved, setUnsaved] = useState<Record<string, boolean>>({});
   const [picked, setPicked] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
@@ -44,6 +49,32 @@ export function Workspace({ project, listen, onClose }: { project: Project; list
   const [talkWidth, setTalkWidth] = useMemory("width:talk", 420);
   const [showNav, setShowNav] = usePanel(NARROW);
   const [showTalk, setShowTalk] = usePanel(SMALL);
+
+  const current = front !== null && tabs.includes(front) ? front : (tabs[0] ?? null);
+  const open = (tab: string) => {
+    if (!tabs.includes(tab)) setTabs([...tabs, tab]);
+    setFront(tab);
+  };
+  // Unsaved text stays as a draft, so a closed tab never costs work.
+  const shut = (tab: string) => {
+    const at = tabs.indexOf(tab);
+    const rest = tabs.filter((other) => other !== tab);
+    setTabs(rest);
+    if (tab === current) setFront(rest[Math.min(at, rest.length - 1)] ?? null);
+    // The view keeps its place while it leaves the screen, which happens after this.
+    setTimeout(() => forgetPlace({ project: project.id, path: tab }));
+  };
+  const keys = useRef({ current, shut });
+  keys.current = { current, shut };
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!(event.ctrlKey || event.metaKey) || event.shiftKey || event.key.toLowerCase() !== "w") return;
+      event.preventDefault();
+      if (keys.current.current !== null) keys.current.shut(keys.current.current);
+    };
+    addEventListener("keydown", onKeyDown);
+    return () => removeEventListener("keydown", onKeyDown);
+  }, []);
 
   const leads = list.filter((session) => session.kind === "lead");
   const questions = list.filter((session) => session.kind === "question");
@@ -67,12 +98,16 @@ export function Workspace({ project, listen, onClose }: { project: Project; list
   const passage = (selection: Selection): Quote => ({ path: current ?? "", text: selection.text });
   const follow = (target: string, from: string | null) => {
     const goal = goalOf(target, project.path, from);
-    if (goal.to === "document") setCurrent(goal.path);
+    if (goal.to === "document") open(goal.path);
     else if (goal.to === "browser") openAddress(goal.address).catch((problem) => setLinkError(toError(problem)));
     else setLinkError({ code: "link_unsupported", detail: target, retry: false });
   };
+  // A side question uses the tool of the lead conversation, whose account the user already chose.
+  const lead = leads.find((session) => session.id === chosen) ?? leads[0];
+  const askedTool = list.find((session) => session.id === aside?.session)?.tool ?? lead?.tool ?? "codex";
   const askAside = async (question: string) => {
     const session = await start({
+      tool: askedTool,
       approvals: "ask_first",
       kind: "question",
       origin: aside?.quote?.path ?? null,
@@ -110,9 +145,12 @@ export function Workspace({ project, listen, onClose }: { project: Project; list
         {showNav && (
           <>
             <nav aria-label={project.name}>
+              <button type="button" aria-pressed={current === GIT} onClick={() => open(GIT)}>
+                {text("git.title")}
+              </button>
               <h2>{text("documents.title")}</h2>
               {documents.list && (
-                <DocumentList list={documents.list} current={current} unsaved={unsaved} onOpen={setCurrent} />
+                <DocumentList list={documents.list} current={current} unsaved={unsaved} onOpen={open} />
               )}
               <h2>{text("sessions.title")}</h2>
               <SessionList
@@ -156,7 +194,10 @@ export function Workspace({ project, listen, onClose }: { project: Project; list
           </>
         )}
         <main>
-          {current ? (
+          {tabs.length > 0 && <Tabs tabs={tabs} current={current} unsaved={unsaved} onPick={setFront} onClose={shut} />}
+          {current === GIT ? (
+            <GitView project={project.id} listen={listen} onOpen={open} />
+          ) : current ? (
             <DocumentView
               key={current}
               project={project.id}
@@ -199,8 +240,9 @@ export function Workspace({ project, listen, onClose }: { project: Project; list
                     {quote && <p className="problem">{text("quote.none")}</p>}
                     <StartSession
                       first={leads.length === 0}
-                      onStart={async (askFirst) => {
+                      onStart={async (tool, askFirst) => {
                         const session = await start({
+                          tool,
                           approvals: askFirst ? "ask_first" : "tool_settings",
                           kind: "lead",
                           origin: null,
@@ -221,6 +263,7 @@ export function Workspace({ project, listen, onClose }: { project: Project; list
           key={aside.session && !aside.quote ? aside.session : aside.quote?.text}
           quote={aside.quote}
           spot={aside.spot}
+          tool={askedTool}
           model={(aside.session && models[aside.session]) || null}
           waiting={aside.session !== null}
           act={act}
@@ -246,7 +289,9 @@ function SessionList({ list, current, stateOf, onPick }: SessionListProps) {
         <li key={session.id}>
           <button type="button" aria-current={session.id === current || undefined} onClick={() => onPick(session.id)}>
             <span>{session.title || text("sessions.untitled")}</span>
-            <small>{session.origin ?? text(`state.${stateOf(session)}`)}</small>
+            <small>
+              {TOOL_NAMES[session.tool]} · {session.origin ?? text(`state.${stateOf(session)}`)}
+            </small>
           </button>
         </li>
       ))}

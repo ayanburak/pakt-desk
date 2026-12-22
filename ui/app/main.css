@@ -9,6 +9,9 @@
   --on-action: light-dark(#ffffff, #1b1b1d);
   --chosen: light-dark(#ffe45c, #4b4415);
   --marked: light-dark(#fff0a0, #5c5317);
+  --literal: light-dark(#8a5a00, #e3c078);
+  --added: light-dark(#1f7a3d, #7fd19a);
+  --removed: light-dark(#b3261e, #f2a19a);
   --quiet: color-mix(in srgb, var(--line) 38%, transparent);
   --radius: 12px;
 }
@@ -172,7 +175,8 @@ summary {
   margin: 12vh auto auto;
 }
 
-input[type="checkbox"] {
+input[type="checkbox"],
+input[type="radio"] {
   width: 16px;
   height: 16px;
   accent-color: var(--action);
@@ -274,7 +278,7 @@ nav .list .list {
 }
 
 .list .folder span::before {
-  content: "›";
+  content: "›" / "";
   display: inline-block;
   width: 14px;
 }
@@ -343,6 +347,226 @@ nav .list .list {
 .cm-editor .cm-selectionBackground,
 .cm-editor.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground {
   background: var(--chosen);
+}
+
+.editor .code .cm-scroller {
+  padding: 12px 0 40vh;
+  font:
+    14px / 1.6 "IBM Plex Mono",
+    monospace;
+}
+
+.editor .code .cm-content {
+  flex: 1;
+  margin: 0;
+  padding: 0 24px 0 8px;
+}
+
+.code .cm-gutters {
+  padding: 0 4px 0 12px;
+  border: 0;
+  background: var(--background);
+  color: var(--soft);
+}
+
+.code .cm-matchingBracket {
+  background: var(--line);
+}
+
+.code [class*="tok-keyword"] {
+  font-weight: 600;
+}
+
+.code .tok-comment,
+.code .tok-meta {
+  color: var(--soft);
+}
+
+.code [class*="tok-string"],
+.code .tok-number,
+.code .tok-bool,
+.code .tok-literal {
+  color: var(--literal);
+}
+
+.picture {
+  flex: 1;
+  display: flex;
+  padding: 24px;
+  overflow: auto;
+}
+
+.picture img {
+  max-width: 100%;
+  margin: auto;
+}
+
+.tabs {
+  flex: none;
+  display: flex;
+  gap: 2px;
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--line);
+  overflow-x: auto;
+}
+
+.tab {
+  flex: none;
+  display: flex;
+  max-width: 240px;
+  border-radius: var(--radius);
+}
+
+.tab.current {
+  background: var(--chosen);
+}
+
+.tab button {
+  padding: 4px 4px 4px 12px;
+  border-color: transparent;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tab .close {
+  flex: none;
+  padding: 4px 10px 4px 4px;
+  color: var(--soft);
+}
+
+.tab.current small,
+.tab.current .close {
+  color: inherit;
+}
+
+.git {
+  flex: 1;
+  display: grid;
+  grid-template: minmax(0, 1fr) / minmax(180px, 32%) minmax(0, 1fr);
+  min-height: 0;
+}
+
+.history,
+.detail {
+  overflow: auto;
+}
+
+.history {
+  padding: 10px;
+  border-right: 1px solid var(--line);
+}
+
+.history > .soft {
+  margin: 0 8px 8px;
+}
+
+.detail > header {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--line);
+}
+
+.detail .head {
+  position: sticky;
+  top: 0;
+  padding: 6px 12px 6px 16px;
+  border-bottom: 1px solid var(--line);
+  background: var(--background);
+}
+
+.detail .head .path {
+  flex: 1;
+}
+
+.detail .head button {
+  flex: none;
+}
+
+.note {
+  padding: 12px 16px;
+}
+
+.patch {
+  padding: 8px 0;
+}
+
+.patch div {
+  display: flex;
+}
+
+.patch span {
+  flex: none;
+  width: 56px;
+  padding-right: 12px;
+  color: var(--soft);
+  font-size: 12px;
+  text-align: right;
+  user-select: none;
+}
+
+.patch code {
+  flex: 1;
+  padding-right: 16px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.patch .added {
+  background: color-mix(in srgb, var(--added) 12%, transparent);
+}
+
+.patch .removed {
+  background: color-mix(in srgb, var(--removed) 12%, transparent);
+}
+
+.patch .place {
+  margin-top: 10px;
+  color: var(--soft);
+  border-top: 1px solid var(--line);
+}
+
+.patch .place:first-child {
+  margin-top: 0;
+  border-top: 0;
+}
+
+.tools {
+  display: grid;
+  gap: 8px;
+  margin: 12px 0 18px;
+  padding: 0;
+  border: 0;
+}
+
+.tools :disabled ~ span {
+  color: var(--soft);
+}
+
+dialog {
+  width: min(480px, 100% - 48px);
+  padding: 22px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--background);
+  color: inherit;
+  box-shadow: 0 8px 28px rgb(0 0 0 / 18%);
+}
+
+dialog::backdrop {
+  background: rgb(0 0 0 / 35%);
+}
+
+dialog ul {
+  padding-left: 20px;
+}
+
+.choices {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
 }
 
 .md-h1 {

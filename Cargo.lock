@@ -543,6 +543,7 @@ name = "core-service"
 version = "0.1.0"
 dependencies = [
  "application",
+ "base64 0.23.1",
  "client",
  "domain",
  "infrastructure",

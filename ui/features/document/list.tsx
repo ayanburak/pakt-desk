@@ -2,41 +2,44 @@
  * file: ui/features/document/list.tsx
  * importable: yes
  *
- * description: The documents of a project as a folder tree.
+ * description: The files of a project as a folder tree.
  */
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { calm } from "../../shared/calm";
 import type { Document, ErrorInfo } from "../../shared/contract";
 import { ask, type Listen, toError } from "../../shared/core";
 import { text } from "../../shared/text";
 
 type Folder = { path: string; name: string; folders: Folder[]; files: Document[] };
 
-/** Follows the documents of a project. The list is missing until the first answer. */
+/** Follows the files of a project. The list is missing until the first answer. */
 export function useDocuments(project: string, listen: Listen) {
   const [list, setList] = useState<Document[] | null>(null);
   const [error, setError] = useState<ErrorInfo | null>(null);
-  const refresh = useCallback(
+  const refresh = useMemo(
     () =>
-      ask("documents", { method: "list_documents", project })
-        .then(({ documents }) => setList(documents))
-        .catch((problem) => setError(toError(problem))),
+      calm(() =>
+        ask("documents", { method: "list_documents", project })
+          .then(({ documents }) => setList(documents))
+          .catch((problem) => setError(toError(problem))),
+      ),
     [project],
   );
   useEffect(() => {
     const stop = listen((events) => {
-      if (events.some((event) => event.about === "documents" && event.project === project)) void refresh();
+      if (events.some((event) => event.about === "documents" && event.project === project)) refresh();
     });
     // The watch begins before the first list, a change between the two is not missed.
     ask("done", { method: "watch_documents", project })
       .catch((problem) => setError(toError(problem)))
-      .finally(() => void refresh());
+      .finally(refresh);
     return stop;
   }, [listen, refresh, project]);
   return { list, error, dismiss: () => setError(null) };
 }
 
-/** Arranges documents by folder, folders first. */
+/** Arranges files by folder, folders first. */
 export function treeOf(list: Document[]): Folder {
   const root: Folder = { path: "", name: "", folders: [], files: [] };
   const known = new Map([["", root]]);

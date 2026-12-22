@@ -1,7 +1,7 @@
 import { act, cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import type { Change, Document, Entry, Event, Request, Response, SessionState } from "../shared/contract";
+import type { Change, Document, Entry, Event, Request, Response, Session, SessionState } from "../shared/contract";
 import { text } from "../shared/text";
 
 // A core in a few lines. The real one is covered by tests/flow.rs.
@@ -10,11 +10,26 @@ const core = vi.hoisted(() => ({
   lose: () => {},
   requests: [] as Request[],
   answer: (_: Request): Response | undefined => undefined,
+  /** Codes that the next connections fail with. */
+  refuse: [] as string[],
+  renewed: [] as boolean[],
+  renewal: Promise.resolve(),
+  mayClose: async () => true,
 }));
 vi.mock("../shared/core", () => ({
   connect: async (onEvents: typeof core.send, onLost: typeof core.lose) => {
+    const code = core.refuse.shift();
+    if (code) throw { code, detail: "", retry: false };
     core.send = onEvents;
     core.lose = onLost;
+  },
+  renew: (stop: boolean) => {
+    core.renewed.push(stop);
+    return core.renewal;
+  },
+  beforeClose: (mayClose: typeof core.mayClose) => {
+    core.mayClose = mayClose;
+    return () => {};
   },
   startFolder: async () => "/work/notes",
   chooseFolder: async () => null,
@@ -32,6 +47,7 @@ let entries: Entry[];
 let trusted: boolean;
 let seq: number;
 let documents: Document[];
+const lead = (): Session => ({ id: "s", tool: "codex", title: "Plan", state, kind: "lead", origin: null });
 
 const tell = (change: Change) => act(async () => core.send([{ about: "session", session: "s", seq: ++seq, change }]));
 const click = (name: Parameters<typeof text>[0]) => userEvent.click(screen.getByRole("button", { name: text(name) }));
@@ -39,12 +55,14 @@ const click = (name: Parameters<typeof text>[0]) => userEvent.click(screen.getBy
 beforeEach(() => {
   [state, entries, trusted, seq] = ["ready", [], false, 0];
   core.requests = [];
+  [core.refuse, core.renewed, core.renewal] = [[], [], Promise.resolve()];
   documents = [];
   core.answer = (request) => {
     if (request.method === "recent_projects") return { type: "projects", projects: [project] };
     if (request.method === "open_project") return { type: "project", project, trusted };
-    if (request.method === "list_sessions")
-      return { type: "sessions", sessions: [{ id: "s", title: "Plan", state, kind: "lead", origin: null }] };
+    if (request.method === "list_sessions") return { type: "sessions", sessions: [lead()] };
+    if (request.method === "list_active") return { type: "sessions", sessions: state === "working" ? [lead()] : [] };
+    if (request.method === "git_status") return { type: "git_status", status: null };
     if (request.method === "list_documents") return { type: "documents", documents };
     if (request.method === "attach") {
       return { type: "attached", cursor: { stream: "x", seq }, view: { state, entries, leftovers: [] }, missed: [] };
@@ -159,7 +177,7 @@ test("the documents of the project appear and follow changes on disk", async () 
 test("a side question opens beside the lead conversation", async () => {
   await openProject();
   const usual = core.answer;
-  const question = { id: "q", title: "Why?", state, kind: "question", origin: "docs/plan.md" } as const;
+  const question = { id: "q", tool: "claude", title: "Why?", state, kind: "question", origin: "docs/plan.md" } as const;
   core.answer = (request) => {
     if (request.method === "list_sessions") return { type: "sessions", sessions: [question] };
     return usual(request);
@@ -167,7 +185,81 @@ test("a side question opens beside the lead conversation", async () => {
   await tell({ type: "state", state: "working" });
   await userEvent.click(await screen.findByRole("button", { name: /Why\?/ }));
   const window = await screen.findByRole("dialog");
-  expect(window.textContent).toContain(text("questions.note"));
+  expect(window.textContent).toContain(text("questions.note", { tool: "Claude Code" }));
   await userEvent.click(screen.getByRole("button", { name: text("questions.close") }));
   expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+test("only an installed tool can be chosen and its limits are shown", async () => {
+  await openProject();
+  const usual = core.answer;
+  const limits = { tested: "1.0", asks_for_files: false, closed_questions: false };
+  core.answer = (request) => {
+    if (request.method === "start_session") return { type: "session", session: { ...lead(), tool: "antigravity" } };
+    if (request.method !== "list_tools") return usual(request);
+    return {
+      type: "tools",
+      tools: [
+        { tool: "claude", version: null, ...limits },
+        { tool: "antigravity", version: "1.1", ...limits },
+      ],
+    };
+  };
+  await click("sessions.new");
+  expect(await screen.findByRole("radio", { name: /Claude Code/ })).toHaveProperty("disabled", true);
+  expect(screen.getByText(text("tools.files", { tool: "Antigravity" }))).toBeTruthy();
+  expect(screen.getByText(text("tools.untested", { version: "1.0" }))).toBeTruthy();
+  await userEvent.click(screen.getByRole("button", { name: text("sessions.start", { tool: "Antigravity" }) }));
+  expect(core.requests.find((r) => r.method === "start_session")).toMatchObject({ tool: "antigravity" });
+});
+
+test("files open as tabs that close one by one", async () => {
+  documents = ["a.png", "b.png"].map((path) => ({ path, draft: false }));
+  await openProject();
+  const usual = core.answer;
+  core.answer = (request) => (request.method === "read_bytes" ? { type: "bytes", data: "" } : usual(request));
+  await userEvent.click(await screen.findByTitle("a.png"));
+  await userEvent.click(screen.getByTitle("b.png"));
+  await click("git.title");
+  const names = () => screen.queryAllByRole("tab").map((tab) => tab.textContent);
+  expect(names()).toEqual(["a.png", "b.png", "Git"]);
+  expect(await screen.findByText(text("git.none"))).toBeTruthy();
+  await userEvent.keyboard("{Control>}w{/Control}");
+  expect(names()).toEqual(["a.png", "b.png"]);
+  expect(screen.getByRole("tab", { selected: true }).textContent).toBe("b.png");
+  await userEvent.click(screen.getByRole("button", { name: text("tabs.closeNamed", { name: "b.png" }) }));
+  expect(await screen.findByRole("img", { name: "a.png" })).toBeTruthy();
+});
+
+test("closing asks only while an agent works", async () => {
+  await openProject();
+  expect(await core.mayClose()).toBe(true);
+  state = "working";
+  for (const [choice, closes] of [
+    ["closing.stay", false],
+    ["closing.continue", true],
+    ["closing.stop", true],
+  ] as const) {
+    let result: boolean | undefined;
+    await act(async () => void core.mayClose().then((may) => (result = may)));
+    await screen.findByText(text("closing.title"));
+    await userEvent.click(screen.getByRole("button", { name: text(choice), hidden: true }));
+    expect(result).toBe(closes);
+    expect(core.requests.some((r) => r.method === "stop_all")).toBe(choice === "closing.stop");
+  }
+});
+
+test("an older core finishes before the project opens", async () => {
+  let finish = () => {};
+  core.refuse = ["contract_mismatch"];
+  core.renewal = new Promise((resolve) => {
+    finish = resolve;
+  });
+  trusted = true;
+  render(<App />);
+  await screen.findByText(text("renewing.title"));
+  await click("renewing.stop");
+  expect(core.renewed).toEqual([false, true]);
+  await act(async () => finish());
+  await screen.findByRole("textbox");
 });

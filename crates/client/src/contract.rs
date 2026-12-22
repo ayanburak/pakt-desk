@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 /// Version both sides must share.
-pub const CONTRACT: u32 = 2;
+pub const CONTRACT: u32 = 3;
 
 // --- Frames ---
 
@@ -51,6 +51,16 @@ pub enum Request {
     Hello {
         contract: u32,
     },
+    /// Asks the core to leave once its work is done, or to stop that work. A newer client sends it
+    /// before hello, so its form never changes.
+    Retire {
+        stop: bool,
+    },
+    /// Lists the sessions of all projects that work right now.
+    ListActive,
+    /// Stops the work of every session.
+    StopAll,
+    ListTools,
     RecentProjects,
     OpenProject {
         path: String,
@@ -67,6 +77,7 @@ pub enum Request {
     /// first is sent as soon as the agent is ready.
     StartSession {
         project: String,
+        tool: Tool,
         approvals: ApprovalMode,
         kind: SessionKind,
         origin: Option<String>,
@@ -101,8 +112,14 @@ pub enum Request {
     End {
         session: String,
     },
+    /// Lists the files of the project, also the ones that are no text.
     ListDocuments {
         project: String,
+    },
+    /// Reads a file that is no text, such as an image.
+    ReadBytes {
+        project: String,
+        path: String,
     },
     /// Reports later changes through documents events.
     WatchDocuments {
@@ -128,6 +145,23 @@ pub enum Request {
     DropDraft {
         project: String,
         path: String,
+    },
+    GitStatus {
+        project: String,
+    },
+    /// Lists commits, the newest first, and leaves out the first ones.
+    GitLog {
+        project: String,
+        skip: u32,
+    },
+    GitCommit {
+        project: String,
+        commit: String,
+    },
+    GitDiff {
+        project: String,
+        path: String,
+        side: Side,
     },
 }
 
@@ -159,6 +193,32 @@ pub enum Response {
     Saved {
         version: String,
     },
+    /// The content in base64.
+    Bytes {
+        data: String,
+    },
+    /// busy is true while the core still finishes its work.
+    Retiring {
+        busy: bool,
+    },
+    Tools {
+        tools: Vec<ToolInfo>,
+    },
+    /// status is missing for a folder outside a repository.
+    GitStatus {
+        status: Option<GitStatus>,
+    },
+    GitLog {
+        commits: Vec<Commit>,
+    },
+    GitChanges {
+        changes: Vec<FileChange>,
+    },
+    /// cut means that the end of a long comparison is missing.
+    GitDiff {
+        patch: String,
+        cut: bool,
+    },
     /// view is missing when the events alone bring the client up to date.
     Attached {
         cursor: Cursor,
@@ -179,10 +239,30 @@ pub struct Project {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct Session {
     pub id: String,
+    pub tool: Tool,
     pub title: String,
     pub state: SessionState,
     pub kind: SessionKind,
     pub origin: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum Tool {
+    Codex,
+    Claude,
+    Antigravity,
+}
+
+/// What to know before choosing a tool. Without a version it is not installed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct ToolInfo {
+    pub tool: Tool,
+    pub version: Option<String>,
+    /// The version the application was tried with.
+    pub tested: String,
+    pub asks_for_files: bool,
+    pub closed_questions: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -316,6 +396,7 @@ pub enum Progress {
 pub enum Operation {
     Command { command: String, folder: Option<String> },
     Files { paths: Vec<String> },
+    Other { name: String, detail: String },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -324,6 +405,53 @@ pub enum Decision {
     Accepted,
     Declined,
     Expired,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct GitStatus {
+    /// Missing when no branch is checked out.
+    pub branch: Option<String>,
+    pub changes: Vec<FileChange>,
+}
+
+/// A file with staged and further changes appears twice.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct FileChange {
+    pub path: String,
+    pub kind: ChangeKind,
+    pub staged: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum ChangeKind {
+    Added,
+    Modified,
+    Deleted,
+    Renamed,
+    Untracked,
+    Conflicted,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct Commit {
+    pub id: String,
+    pub author: String,
+    /// Seconds since the first day of 1970 in UTC.
+    #[ts(type = "number")]
+    pub time: i64,
+    pub subject: String,
+    pub refs: Vec<String>,
+}
+
+/// Which two states of a file a comparison shows.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "of", rename_all = "snake_case")]
+pub enum Side {
+    Staged,
+    Unstaged,
+    Untracked,
+    Commit { commit: String },
 }
 
 // --- Events ---
@@ -390,7 +518,7 @@ mod tests {
         macro_rules! add {
             ($($name:ty),*) => { $(file.push_str(&format!("\nexport {}\n", <$name>::decl(&config)));)* };
         }
-        add!(Event, SessionKind, Document, DiskText, Draft);
+        add!(Event, Tool, ToolInfo, GitStatus, FileChange, ChangeKind, Commit, Side, SessionKind, Document, DiskText, Draft);
         add!(ErrorInfo, Request, Response, Project, Session, ApprovalMode, SessionState, Cursor, View, Leftover, Entry);
         add!(Body, Delivery, Progress, Operation, Decision, SessionEvent, Change, ToolStatus);
         file

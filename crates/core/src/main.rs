@@ -2,16 +2,20 @@
 //! importable: no
 //!
 //! A client starts it when no core answers. It leaves on its own once nobody needs it.
-//! WORKSPACE_CODEX replaces the Codex program, which tests use to run a stand-in.
+//! WORKSPACE_CODEX, WORKSPACE_CLAUDE and WORKSPACE_ANTIGRAVITY replace the program of a tool,
+//! which tests use to run a stand-in.
 //!
 //! description: Connects the subsystems and runs the core process.
 
 mod server;
 mod translate;
 
-use application::{Documents, Sessions, Workspace};
+use application::contracts::Adapters;
+use application::{Documents, Git, Sessions, Workspace};
 use client::Locations;
-use infrastructure::{Codex, LinuxProcesses, LocalFiles, Storage};
+use domain::Tool;
+use infrastructure::{Antigravity, Claude, Codex, InstalledGit, LinuxProcesses, LocalFiles, Storage};
+use std::collections::HashMap;
 use std::error::Error;
 use std::fs::{self, DirBuilder, File, OpenOptions, Permissions, TryLockError};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
@@ -43,12 +47,18 @@ fn main() -> Result<(), Box<dyn Error>> {
 // Every subsystem is created and connected here and nowhere else.
 async fn run(places: Locations) -> Result<(), Box<dyn Error>> {
     let storage = Arc::new(Storage::open(&places.data)?);
-    let codex = Codex::new(std::env::var("WORKSPACE_CODEX").unwrap_or_else(|_| "codex".into()), vec!["app-server".into()]);
+    let program = |variable: &str, name: &str| std::env::var(variable).unwrap_or_else(|_| name.into());
+    let adapters: Adapters = HashMap::from([
+        (Tool::Codex, Arc::new(Codex::new(program("WORKSPACE_CODEX", "codex"), vec!["app-server".into()])) as _),
+        (Tool::Claude, Arc::new(Claude::new(program("WORKSPACE_CLAUDE", "claude"))) as _),
+        (Tool::Antigravity, Arc::new(Antigravity::new(program("WORKSPACE_ANTIGRAVITY", "agy"))) as _),
+    ]);
     let workspace = Arc::new(Workspace::new(storage.clone()));
     let aside = places.aside().display().to_string();
-    let sessions = Arc::new(Sessions::new(workspace.clone(), storage.clone(), Arc::new(codex), Arc::new(LinuxProcesses), aside));
+    let sessions = Arc::new(Sessions::new(workspace.clone(), storage.clone(), adapters, Arc::new(LinuxProcesses), aside));
     let documents = Documents::new(workspace.clone(), Arc::new(LocalFiles), storage);
-    server::serve(&places.socket(), workspace, sessions, documents).await
+    let git = Git::new(workspace.clone(), Arc::new(InstalledGit));
+    server::serve(&places.socket(), workspace, sessions, documents, git).await
 }
 
 // Only the user may look inside, the folders hold conversations and the control socket. The web
