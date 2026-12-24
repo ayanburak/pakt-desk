@@ -13,7 +13,7 @@ import type { ErrorInfo, Request, Session, SessionEvent } from "../../shared/con
 import { ask, type Listen, toError } from "../../shared/core";
 import { apply, begin, type Model } from "./model";
 
-const ACTIVE = ["starting", "working", "awaiting_approval"];
+const ACTIVE = ["starting", "working", "awaiting_approval", "awaiting_quota", "handing_off"];
 
 /** What a new session needs. */
 export type NewSession = Omit<Extract<Request, { method: "start_session" }>, "method" | "project">;
@@ -78,15 +78,20 @@ export function useSessions(project: string, listen: Listen) {
     return stop;
   }, [listen, refresh, attach, put]);
 
-  const act = useCallback(async (request: Request) => {
-    try {
-      await ask("done", request);
-      return true;
-    } catch (problem) {
-      setError(toError(problem));
-      return false;
-    }
-  }, []);
+  const act = useCallback(
+    async (request: Request) => {
+      try {
+        await ask("done", request);
+        // The only wish that changes the list without a new state.
+        if (request.method === "set_quota_policy") await refresh();
+        return true;
+      } catch (problem) {
+        setError(toError(problem));
+        return false;
+      }
+    },
+    [refresh],
+  );
 
   const start = useCallback(
     async (wanted: NewSession) => {

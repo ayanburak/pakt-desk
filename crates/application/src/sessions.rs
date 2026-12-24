@@ -3,17 +3,21 @@
 //!
 //! description: Starts, finds and controls the sessions of all open projects.
 
-use crate::contracts::{Adapters, Capabilities, ProcessHost, SessionStore};
+use crate::contracts::{Access, Adapters, Bridge, Capabilities, CheckpointStore, JobHost, ProcessHost, SessionStore};
+use crate::jobs::{self, Keys};
 use crate::runner::{self, Handle, Order, Tools};
 use crate::timeline::{Attached, Cursor};
-use crate::{Failure, Workspace, new_id};
-use domain::{ApprovalMode, Decision, EntryId, ProjectId, Session, SessionId, SessionKind, SessionState, Tool};
+use crate::{Accounts, Failure, Workspace, new_id};
+use domain::{AccountId, ApprovalMode, Decision, EntryId, Job, JobState, ProjectId, QuotaPolicy, Session, SessionId, SessionKind, SessionState, Tool};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use tokio::sync::oneshot;
-use tokio::time::{Duration, timeout};
+use tokio::time::{Duration, Instant, sleep, timeout};
 
 const STOP_LIMIT: Duration = Duration::from_secs(15);
+// Tools give up on a call that takes a minute.
+const WAIT: Duration = Duration::from_secs(45);
+const LOOK: Duration = Duration::from_millis(200);
 
 /// Entry point for everything a client can do with a session.
 pub struct Sessions {
@@ -24,9 +28,22 @@ pub struct Sessions {
     aside: String,
 }
 
+/// What sessions need from outside.
+pub struct Outside {
+    pub store: Arc<dyn SessionStore>,
+    pub checkpoints: Arc<dyn CheckpointStore>,
+    pub adapters: Adapters,
+    pub accounts: Arc<Accounts>,
+    pub processes: Arc<dyn ProcessHost>,
+    pub jobs: Arc<dyn JobHost>,
+    /// Without it agents work without jobs.
+    pub bridge: Option<Bridge>,
+}
+
 /// What a client wants to start.
 pub struct NewSession {
     pub tool: Tool,
+    pub account: Option<AccountId>,
     pub approvals: ApprovalMode,
     pub kind: SessionKind,
     pub origin: Option<String>,
@@ -34,8 +51,11 @@ pub struct NewSession {
 }
 
 impl Sessions {
-    pub fn new(workspace: Arc<Workspace>, store: Arc<dyn SessionStore>, adapters: Adapters, processes: Arc<dyn ProcessHost>, aside: String) -> Self {
-        Sessions { workspace, tools: Arc::new(Tools { store, adapters, processes }), running: Mutex::default(), aside }
+    /// aside is an empty folder for side questions.
+    pub fn new(workspace: Arc<Workspace>, outside: Outside, aside: String) -> Self {
+        let Outside { store, checkpoints, adapters, accounts, processes, jobs, bridge } = outside;
+        let tools = Tools { store, checkpoints, adapters, accounts, processes, jobs, keys: Arc::new(Keys::new(bridge)) };
+        Sessions { workspace, tools: Arc::new(tools), running: Mutex::default(), aside }
     }
 
     /// Lists the sessions of an open project, the most recently used first.
@@ -69,9 +89,16 @@ impl Sessions {
         found
     }
 
-    /// Lists the sessions of all projects that work right now.
+    /// Lists the open sessions that need the core right now.
+    pub fn busy(&self) -> Vec<Session> {
+        self.running.lock().unwrap().values().map(|h| h.session.borrow().clone()).filter(Session::is_busy).collect()
+    }
+
+    /// Lists the open sessions that work right now. A job alone counts as well, although it can do
+    /// without the core.
     pub fn active(&self) -> Vec<Session> {
-        self.running.lock().unwrap().values().map(|h| h.session.borrow().clone()).filter(|s| s.state.is_active()).collect()
+        let jobs = self.tools.jobs.running();
+        self.running.lock().unwrap().values().map(|h| h.session.borrow().clone()).filter(|s| s.is_busy() || jobs.contains(&s.id)).collect()
     }
 
     /// Stops every session and ends the commands their agents leave behind.
@@ -86,26 +113,42 @@ impl Sessions {
         for session in active {
             let state = self.running.lock().unwrap().get(&session.id).map(|h| h.session.clone());
             if let Some(mut state) = state {
-                let _ = timeout(STOP_LIMIT, state.wait_for(|s| !s.state.is_active())).await;
+                let _ = timeout(STOP_LIMIT, state.wait_for(|s| !s.is_busy())).await;
             }
+            let id = session.id.clone();
             let left = runner::leftovers(self.tools.clone(), session).await;
             self.tools.processes.terminate(&left).await;
+            jobs::stop_all(&self.tools.jobs, &id);
+            let gone = async {
+                while self.tools.jobs.running().contains(&id) {
+                    sleep(LOOK).await;
+                }
+            };
+            let _ = timeout(STOP_LIMIT, gone).await;
         }
     }
 
     /// Creates a session and starts its agent. The project must be trusted.
     pub fn start(&self, project: &ProjectId, new: NewSession) -> Result<Session, Failure> {
         let project = self.workspace.trusted(project)?;
+        if let Some(id) = &new.account
+            && self.tools.accounts.get(id)?.tool != new.tool
+        {
+            return Err(Failure::safe("account_unknown", "the account belongs to another tool"));
+        }
         let session = Session {
             id: SessionId(new_id()),
             project: project.id,
             tool: new.tool,
+            account: new.account,
             source: None,
             title: String::new(),
             state: SessionState::Starting,
             approvals: new.approvals,
             kind: new.kind,
             origin: new.origin,
+            policy: QuotaPolicy::default(),
+            past: Vec::new(),
         };
         self.tools.store.save_session(&session)?;
         let handle = runner::begin(self.tools.clone(), self.folder(&session, project.path), session, new.first)?;
@@ -154,6 +197,16 @@ impl Sessions {
         self.order(id, Order::Retry).await?
     }
 
+    /// Chooses what happens when the account is used up. A waiting session follows at once.
+    pub async fn set_policy(&self, id: &SessionId, policy: QuotaPolicy) -> Result<(), Failure> {
+        self.order(id, |reply| Order::Policy(policy, reply)).await?
+    }
+
+    /// Moves a session to another account once that account has checked the task.
+    pub async fn hand_off(&self, id: &SessionId, account: AccountId) -> Result<(), Failure> {
+        self.order(id, |reply| Order::HandOff(account, reply)).await?
+    }
+
     pub async fn end(&self, id: &SessionId) -> Result<(), Failure> {
         self.order(id, Order::End).await?
     }
@@ -163,12 +216,59 @@ impl Sessions {
     /// Returns the projects that still work.
     pub fn rest(&self) -> Vec<ProjectId> {
         let mut running = self.running.lock().unwrap();
-        let busy: Vec<ProjectId> = running.values().map(|h| h.session.borrow().clone()).filter(|s| s.state.is_active()).map(|s| s.project).collect();
+        let busy: Vec<ProjectId> = running.values().map(|h| h.session.borrow().clone()).filter(Session::is_busy).map(|s| s.project).collect();
         running.retain(|_, h| busy.contains(&h.session.borrow().project));
         for handle in running.values() {
             let _ = handle.orders.try_send(Order::Rest);
         }
         busy
+    }
+
+    // --- Jobs ---
+
+    /// Asks the user for a job on behalf of an agent and starts it.
+    pub async fn start_job(&self, key: &str, command: String) -> Result<Job, Failure> {
+        let session = self.changing(key)?;
+        if command.trim().is_empty() {
+            return Err(Failure::safe("job_empty", "the job has no command"));
+        }
+        let id = self.order(&session, |reply| Order::StartJob(command, reply)).await??;
+        jobs::look(&self.tools.jobs, &session, &id).await.ok_or_else(no_job)
+    }
+
+    pub fn jobs(&self, key: &str) -> Result<Vec<Job>, Failure> {
+        let (session, _) = self.tools.keys.check(key)?;
+        Ok(self.tools.jobs.list(&session))
+    }
+
+    /// Returns when the job has ended, or after a while with a job that still runs.
+    pub async fn wait_for_job(&self, key: &str, id: &str) -> Result<Job, Failure> {
+        let (session, _) = self.tools.keys.check(key)?;
+        let end = Instant::now() + WAIT;
+        loop {
+            let job = jobs::look(&self.tools.jobs, &session, id).await.ok_or_else(no_job)?;
+            if job.state != JobState::Running || Instant::now() >= end {
+                return Ok(job);
+            }
+            sleep(LOOK).await;
+        }
+    }
+
+    pub fn end_job(&self, key: &str, id: &str) -> Result<(), Failure> {
+        self.tools.jobs.stop(&self.changing(key)?, id);
+        Ok(())
+    }
+
+    /// Stops a job for the user.
+    pub fn stop_job(&self, session: &SessionId, id: &str) {
+        self.tools.jobs.stop(session, id);
+    }
+
+    fn changing(&self, key: &str) -> Result<SessionId, Failure> {
+        match self.tools.keys.check(key)? {
+            (session, Access::Normal) => Ok(session),
+            _ => Err(Failure::safe("job_not_allowed", "during a check jobs can only be read")),
+        }
     }
 
     fn folder(&self, session: &Session, project: String) -> String {
@@ -182,6 +282,10 @@ impl Sessions {
         orders.send(make(tx)).await.map_err(|_| unknown())?;
         rx.await.map_err(|_| unknown())
     }
+}
+
+fn no_job() -> Failure {
+    Failure::safe("job_unknown", "the session has no such job")
 }
 
 fn unknown() -> Failure {

@@ -25,12 +25,15 @@ The published messages are defined in `crates/client/src/contract.rs`, which als
 |---|---|---|---|
 | `ProjectStore` | Workspace | Keep the list of known projects | Workspace |
 | `SessionStore` | Sessions | Keep sessions and conversation steps | Sessions |
+| `AccountStore` | Providers | Keep the accounts the user added and their order | Accounts |
+| `AccountFinder` | Providers | Find tool setups on the computer without reading them | Accounts |
 | `DraftStore` | Documents | Keep unsaved text | Documents |
 | `ProviderAdapter` | Providers | Connect one AI tool to a session and read its history | Sessions |
 | `AgentLink` | Providers | Control one open conversation | Sessions |
 | `CapabilityReader` | Providers | Report what an installed tool supports | Sessions, clients |
 | `UsageReader` | Providers | Read available quota information | Context, Agents |
 | `ProcessHost` | Processes | Find and end child processes | Agents, Sessions, Git |
+| `JobHost` | Processes | Run long commands that outlive the agent and the core | Sessions |
 | `CheckpointStore` | Sessions | Preserve recoverable task state | Agents |
 | `TaskLease` | Agents | Grant exclusive control of a task | Sessions |
 | `PermissionPolicy` | Permissions | Evaluate a requested operation | Every changing subsystem |
@@ -41,7 +44,7 @@ The published messages are defined in `crates/client/src/contract.rs`, which als
 | `Repository` | Git | Read the state, history and comparisons of a repository | Git |
 | `PlatformServices` | Composition | Supply operating system operations | Infrastructure |
 
-The code implements `ProjectStore`, `SessionStore`, `DraftStore`, `ProjectFiles`, `ProviderAdapter`, `CapabilityReader`, `AgentLink`, `ProcessHost` and `Repository`. The others are planned.
+The code implements `ProjectStore`, `SessionStore`, `DraftStore`, `ProjectFiles`, `AccountStore`, `AccountFinder`, `CheckpointStore`, `ProviderAdapter`, `CapabilityReader`, `UsageReader`, `AgentLink`, `ProcessHost`, `JobHost` and `Repository`. The others are planned.
 
 ## Events
 

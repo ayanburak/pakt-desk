@@ -1,7 +1,18 @@
 import { act, cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import type { Change, Document, Entry, Event, Request, Response, Session, SessionState } from "../shared/contract";
+import type {
+  Account,
+  Change,
+  Document,
+  Entry,
+  Event,
+  QuotaPolicy,
+  Request,
+  Response,
+  Session,
+  SessionState,
+} from "../shared/contract";
 import { text } from "../shared/text";
 
 // A core in a few lines. The real one is covered by tests/flow.rs.
@@ -43,11 +54,21 @@ const { App } = await import("./app");
 
 const project = { id: "p", path: "/work/notes", name: "notes" };
 let state: SessionState;
+let policy: QuotaPolicy;
 let entries: Entry[];
 let trusted: boolean;
 let seq: number;
 let documents: Document[];
-const lead = (): Session => ({ id: "s", tool: "codex", title: "Plan", state, kind: "lead", origin: null });
+const lead = (): Session => ({
+  id: "s",
+  tool: "codex",
+  account: null,
+  title: "Plan",
+  state,
+  kind: "lead",
+  origin: null,
+  policy,
+});
 
 const tell = (change: Change) => act(async () => core.send([{ about: "session", session: "s", seq: ++seq, change }]));
 const click = (name: Parameters<typeof text>[0]) => userEvent.click(screen.getByRole("button", { name: text(name) }));
@@ -57,11 +78,13 @@ beforeEach(() => {
   core.requests = [];
   [core.refuse, core.renewed, core.renewal] = [[], [], Promise.resolve()];
   documents = [];
+  policy = { when: "ask" };
   core.answer = (request) => {
     if (request.method === "recent_projects") return { type: "projects", projects: [project] };
     if (request.method === "open_project") return { type: "project", project, trusted };
     if (request.method === "list_sessions") return { type: "sessions", sessions: [lead()] };
     if (request.method === "list_active") return { type: "sessions", sessions: state === "working" ? [lead()] : [] };
+    if (request.method === "list_accounts") return { type: "accounts", accounts: [], found: [] };
     if (request.method === "git_status") return { type: "git_status", status: null };
     if (request.method === "list_documents") return { type: "documents", documents };
     if (request.method === "attach") {
@@ -140,6 +163,16 @@ test("leftover commands are shown and ended on request", async () => {
   expect(core.requests).toContainEqual({ method: "terminate", session: "s" });
 });
 
+test("a running job can be stopped from its step", async () => {
+  await openProject();
+  const body = { kind: "command", command: "make", output: "", progress: "running", exit_code: null } as const;
+  await tell({ type: "entry", entry: { id: "plain", body } });
+  expect(screen.queryByRole("button", { name: text("job.stop") })).toBeNull();
+  await tell({ type: "entry", entry: { id: "own", body, job: "j1" } });
+  await click("job.stop");
+  expect(core.requests).toContainEqual({ method: "stop_job", session: "s", job: "j1" });
+});
+
 test("a lost core leads back to the same project", async () => {
   await openProject();
   await act(async () => core.lose());
@@ -177,7 +210,7 @@ test("the documents of the project appear and follow changes on disk", async () 
 test("a side question opens beside the lead conversation", async () => {
   await openProject();
   const usual = core.answer;
-  const question = { id: "q", tool: "claude", title: "Why?", state, kind: "question", origin: "docs/plan.md" } as const;
+  const question = { ...lead(), id: "q", tool: "claude", title: "Why?", kind: "question" } as const;
   core.answer = (request) => {
     if (request.method === "list_sessions") return { type: "sessions", sessions: [question] };
     return usual(request);
@@ -190,12 +223,25 @@ test("a side question opens beside the lead conversation", async () => {
   expect(screen.queryByRole("dialog")).toBeNull();
 });
 
-test("only an installed tool can be chosen and its limits are shown", async () => {
+test("only an account of an installed tool can be chosen and its limits are shown", async () => {
   await openProject();
   const usual = core.answer;
   const limits = { tested: "1.0", asks_for_files: false, closed_questions: false };
   core.answer = (request) => {
     if (request.method === "start_session") return { type: "session", session: { ...lead(), tool: "antigravity" } };
+    if (request.method === "list_accounts") {
+      const account = (tool: "claude" | "antigravity") => ({
+        id: tool,
+        tool,
+        name: `my ${tool}`,
+        home: `/home/${tool}`,
+      });
+      return { type: "accounts", accounts: [account("claude"), account("antigravity")], found: [] };
+    }
+    if (request.method === "read_usage") {
+      if (request.account === "antigravity") throw { code: "usage_unsupported", detail: "", retry: true };
+      return { type: "usage", usage: { plan: null, windows: [{ minutes: 300, used: 12, resets: null }] } };
+    }
     if (request.method !== "list_tools") return usual(request);
     return {
       type: "tools",
@@ -206,11 +252,77 @@ test("only an installed tool can be chosen and its limits are shown", async () =
     };
   };
   await click("sessions.new");
-  expect(await screen.findByRole("radio", { name: /Claude Code/ })).toHaveProperty("disabled", true);
+  expect(await screen.findByRole("radio", { name: /my claude/ })).toHaveProperty("disabled", true);
   expect(screen.getByText(text("tools.files", { tool: "Antigravity" }))).toBeTruthy();
+  expect(await screen.findByText(text("usage.used", { percent: "12" }))).toBeTruthy();
+  expect(screen.getByText(text("usage.unknown"))).toBeTruthy();
   expect(screen.getByText(text("tools.untested", { version: "1.0" }))).toBeTruthy();
-  await userEvent.click(screen.getByRole("button", { name: text("sessions.start", { tool: "Antigravity" }) }));
-  expect(core.requests.find((r) => r.method === "start_session")).toMatchObject({ tool: "antigravity" });
+  await userEvent.click(screen.getByRole("button", { name: text("sessions.start", { tool: "my antigravity" }) }));
+  expect(core.requests.find((r) => r.method === "start_session")).toMatchObject({
+    tool: "antigravity",
+    account: "antigravity",
+  });
+});
+
+test("accounts are added, named and ordered by the user", async () => {
+  await openProject();
+  const usual = core.answer;
+  let accounts: Account[] = [];
+  const found = [{ tool: "codex", home: "/home/me/.codex-2" }] as const;
+  core.answer = (request) => {
+    if (request.method === "list_tools") return { type: "tools", tools: [] };
+    if (request.method === "list_accounts") return { type: "accounts", accounts, found: [...found] };
+    if (request.method === "read_usage") return { type: "usage", usage: { plan: null, windows: [] } };
+    return usual(request);
+  };
+  await click("sessions.new");
+  await screen.findByText(text("accounts.none"));
+  accounts = ["one", "two"].map((id) => ({ id, tool: "codex", name: id, home: `/${id}` }));
+  await userEvent.click(screen.getByRole("button", { name: text("accounts.addNamed", { name: found[0].home }) }));
+  expect(core.requests).toContainEqual({ method: "add_account", ...found[0], name: "codex-2" });
+  await userEvent.click(await screen.findByRole("button", { name: text("accounts.edit") }));
+  await userEvent.click(screen.getByRole("button", { name: text("accounts.downNamed", { name: "one" }) }));
+  expect(core.requests).toContainEqual({ method: "arrange_accounts", accounts: ["two", "one"] });
+  const [name] = screen.getAllByLabelText(text("accounts.name"));
+  await userEvent.clear(name as HTMLElement);
+  await userEvent.type(name as HTMLElement, "work{Tab}");
+  expect(core.requests).toContainEqual({ method: "rename_account", account: "one", name: "work" });
+});
+
+test("a used up account leads to a choice that is stored for later", async () => {
+  await openProject();
+  const usual = core.answer;
+  const accounts = (["codex", "claude", "antigravity"] as const).map((tool) => ({
+    id: tool,
+    tool,
+    name: `my ${tool}`,
+    home: `/${tool}`,
+  }));
+  core.answer = (request) => {
+    if (request.method === "list_accounts") return { type: "accounts", accounts, found: [] };
+    if (request.method === "read_usage") return { type: "usage", usage: { plan: null, windows: [] } };
+    if (request.method === "set_quota_policy") policy = request.policy;
+    return usual(request);
+  };
+  state = "awaiting_quota";
+  await tell({ type: "state", state });
+  const save = await screen.findByRole("button", { name: text("quota.save") });
+  expect(save).toHaveProperty("disabled", true);
+  expect(screen.queryByText(text("quota.risk"))).toBeNull();
+  await userEvent.click(screen.getByLabelText(text("quota.hand_off")));
+  expect(screen.getByText(text("quota.risk"))).toBeTruthy();
+  await userEvent.click(screen.getByLabelText(text("quota.listed")));
+  await userEvent.click(save);
+  expect(core.requests).toContainEqual({
+    method: "set_quota_policy",
+    session: "s",
+    policy: { when: "hand_off", order: "listed", other_tools: false },
+  });
+  const now = text("quota.now", { choice: text("quota.hand_off") });
+  await userEvent.click(await screen.findByRole("button", { name: now }));
+  expect(screen.queryByRole("button", { name: text("handoff.startNamed", { name: "my antigravity" }) })).toBeNull();
+  await userEvent.click(await screen.findByRole("button", { name: text("handoff.startNamed", { name: "my claude" }) }));
+  expect(core.requests).toContainEqual({ method: "hand_off", session: "s", account: "claude" });
 });
 
 test("files open as tabs that close one by one", async () => {

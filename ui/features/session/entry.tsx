@@ -5,13 +5,16 @@
  * description: One step of the conversation, drawn according to its kind.
  */
 
-import { memo } from "react";
+import { createContext, memo, useContext } from "react";
 import type { Decision, Entry, Operation } from "../../shared/contract";
 import { Markdown } from "../../shared/markdown";
 import { Problem } from "../../shared/problem";
 import { text } from "../../shared/text";
 
 export type OnAnswer = (entry: string, accept: boolean) => void;
+
+/** Stops a job. A context keeps it out of the comparison that decides whether a step is drawn again. */
+export const StopJob = createContext<(job: string) => void>(() => {});
 
 /** Draws an entry. A step whose entry did not change is not drawn again. */
 export const Step = memo(function Step({ entry, onAnswer }: { entry: Entry; onAnswer: OnAnswer }) {
@@ -40,6 +43,7 @@ export const Step = memo(function Step({ entry, onAnswer }: { entry: Entry; onAn
               {body.exit_code ? ` · ${body.exit_code}` : ""}
             </small>
           </div>
+          {entry.job && body.progress === "running" && <Running job={entry.job} />}
           {body.output && (
             <details>
               <summary>{text("command.output")}</summary>
@@ -66,10 +70,38 @@ export const Step = memo(function Step({ entry, onAnswer }: { entry: Entry; onAn
       );
     case "approval":
       return <Approval id={entry.id} {...body} onAnswer={onAnswer} />;
+    case "handoff":
+      return (
+        <div className={`step ${body.progress}`}>
+          <div className="row">
+            <span>{body.to ? text("handoff.step", { from: body.from, to: body.to }) : text("handoff.looking")}</span>
+            <small>{text(`handoff.${body.progress}`)}</small>
+          </div>
+          {body.detail && (
+            <details>
+              <summary>{text("handoff.found")}</summary>
+              <Markdown text={body.detail} />
+            </details>
+          )}
+        </div>
+      );
     case "notice":
       return <Problem code={body.code} detail={body.detail} />;
   }
 });
+
+// A job goes on without its agent, so it needs its own way to end.
+function Running({ job }: { job: string }) {
+  const stop = useContext(StopJob);
+  return (
+    <div className="row">
+      <small>{text("job.text")}</small>
+      <button type="button" onClick={() => stop(job)}>
+        {text("job.stop")}
+      </button>
+    </div>
+  );
+}
 
 type ApprovalProps = {
   id: string;

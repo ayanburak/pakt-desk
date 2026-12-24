@@ -30,7 +30,8 @@ LAYERS = {
     "application": {"domain"},
     "infrastructure": {"application", "domain"},
     "client": set(),
-    "core-service": {"application", "client", "domain", "infrastructure"},
+    "command": {"client"},
+    "core-service": {"application", "client", "command", "domain", "infrastructure"},
     "desktop": {"client"},
 }
 # The inner layers stay free of storage, windows and network libraries.

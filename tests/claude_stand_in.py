@@ -4,7 +4,7 @@ file: tests/claude_stand_in.py
 importable: no
 
 Set DESK_CLAUDE to its path and the core uses it in place of Claude Code. run starts a shell
-command, tools names the options it was started with, silent never answers and anything else is echoed.
+command, the check before a handoff names its tools and succeeds, tools names the options it was started with, silent never answers and anything else is echoed.
 
 description: Plays the streaming interface of Claude Code without an account, a model or a network.
 """
@@ -24,9 +24,10 @@ if "--version" in sys.argv:
     sys.exit()
 
 options = dict(zip(sys.argv, sys.argv[1:]))
-session = options.get("--resume") or options["--session-id"]
-folder = os.path.join(os.environ["HOME"], ".claude", "projects", os.getcwd().replace("/", "-"))
-transcript = os.path.join(folder, session + ".jsonl")
+session = options.get("--resume") or options.get("--session-id")
+setup = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(os.environ["HOME"], ".claude")
+folder = os.path.join(setup, "projects", os.getcwd().replace("/", "-"))
+transcript = os.path.join(folder, f"{session}.jsonl")
 if "--resume" in options and not os.path.exists(transcript):
     sys.exit("No conversation found")
 asks = "ask" in json.loads(options.get("--settings", "{}")).get("permissions", {})
@@ -85,7 +86,9 @@ def turn(said):
     send(**{**said, "isReplay": True})
     send(type="system", subtype="init", mcp_servers=[{"name": "helper", "status": "failed"}])
     kind, _, rest = text.partition(" ")
-    if kind == "run":
+    if text.startswith("You are taking over"):
+        message({"type": "text", "text": f"{options.get('--tools', 'all')}\nHANDOFF READY"})
+    elif kind == "run":
         message({"type": "text", "text": "Running it."})
         run(rest)
     elif kind == "tools":
@@ -109,4 +112,6 @@ for line in sys.stdin:
     else:
         if data["request"]["subtype"] == "interrupt":
             stop.set()
-        send(type="control_response", response={"subtype": "success", "request_id": data["request_id"], "response": {}})
+        limits = {"five_hour": {"utilization": 12.4, "resets_at": "2100-01-01T00:00:00+00:00"}, "seven_day": None}
+        said = {"subscription_type": os.path.basename(setup), "rate_limits": limits} if data["request"]["subtype"] == "get_usage" else {}
+        send(type="control_response", response={"subtype": "success", "request_id": data["request_id"], "response": said})

@@ -8,18 +8,22 @@
 // NOTE: The message forms follow Codex 0.177.4. The tool can print them itself with the command
 // codex app-server generate-ts. Fields are read one by one, so an added field changes nothing.
 //
+// XXX: Codex stores the permissions of a conversation with it. A conversation that began with a
+// read-only check would stay read-only, so its real permissions are sent with every message.
+//
 // XXX: Codex keeps a command running after its turn was interrupted. The application finds it
 // through the session tag, Codex offers no operation for it.
 
-use crate::processes::TAG;
-use crate::program::{ASIDE, locate, text, version};
+use crate::processes::tag;
+use crate::program::{ASIDE, locate, settle, text, version};
 use crate::wire::Wire;
 use application::Failure;
 use application::contracts::{
-    AgentEvent, AgentLink, Capabilities, CapabilityReader, Connection, OpenRequest, PastItem, ProviderAdapter, TaggedProcess, ToolStatus, TurnEnd,
+    Access, AgentEvent, AgentLink, Capabilities, CapabilityReader, Connection, OpenRequest, PastItem, ProviderAdapter, TaggedProcess, ToolStatus, TurnEnd,
+    UsageReader,
 };
 use async_trait::async_trait;
-use domain::{ApprovalMode, Decision, EntryId, Operation, Progress, SessionKind};
+use domain::{ApprovalMode, Decision, EntryId, Operation, Progress, SessionKind, Tool, Usage, UsageWindow};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -30,6 +34,7 @@ use tokio::time::{Duration, timeout};
 
 // The first start can load a large configuration.
 const START: Duration = Duration::from_secs(60);
+const DAY: u32 = 24 * 60 * 60;
 const SHORT: Duration = Duration::from_secs(20);
 
 const TESTED: &str = "0.177.4";
@@ -52,13 +57,11 @@ impl Codex {
         Codex { program, arguments, found, home }
     }
 
-    async fn start(&self, folder: &str, session: Option<&str>) -> Result<(Arc<Wire>, mpsc::Receiver<Value>), Failure> {
+    async fn start(&self, home: Option<&str>, folder: &str, session: Option<&str>) -> Result<(Arc<Wire>, mpsc::Receiver<Value>), Failure> {
         let mut command = Command::new(&self.program);
         command.args(&self.arguments).current_dir(folder);
-        match session {
-            Some(id) => command.env(TAG, id),
-            None => command.env_remove(TAG),
-        };
+        settle(&mut command, "CODEX_HOME", ".codex", home);
+        tag(&mut command, Tool::Codex, session);
         let (wire, inbox) = Wire::start(command)?;
         let client = json!({ "name": "desk", "title": "Pakt Desk", "version": env!("CARGO_PKG_VERSION") });
         wire.call("initialize", json!({ "clientInfo": client, "capabilities": null }), START).await?;
@@ -75,9 +78,25 @@ impl CapabilityReader for Codex {
 }
 
 #[async_trait]
+impl UsageReader for Codex {
+    async fn usage(&self, home: &str, folder: &str) -> Result<Usage, Failure> {
+        let (wire, _inbox) = self.start(Some(home), folder, None).await?;
+        let answer = wire.call("account/rateLimits/read", Value::Null, SHORT).await?;
+        Ok(usage(&answer["rateLimits"]))
+    }
+}
+
+fn usage(limits: &Value) -> Usage {
+    let window = |w: &Value| {
+        Some(UsageWindow { minutes: w["windowDurationMins"].as_u64()? as u32, used: w["usedPercent"].as_f64()?.round() as u32, resets: w["resetsAt"].as_i64() })
+    };
+    Usage { plan: text(&limits["planType"]), windows: ["primary", "secondary"].iter().filter_map(|name| window(&limits[*name])).collect() }
+}
+
+#[async_trait]
 impl ProviderAdapter for Codex {
     async fn open(&self, request: OpenRequest) -> Result<Connection, Failure> {
-        let (wire, inbox) = self.start(&request.folder, Some(&request.session.0)).await?;
+        let (wire, inbox) = self.start(request.home.as_deref(), &request.folder, Some(&request.session.0)).await?;
         let mut options = json!({ "cwd": request.folder });
         // Without the wish of the user the permissions of the tool stay as they are. A side
         // question may change nothing, whatever the user allows the lead agent.
@@ -87,8 +106,30 @@ impl ProviderAdapter for Codex {
             options["sandbox"] = if question { "read-only" } else { "workspace-write" }.into();
             options["approvalsReviewer"] = "user".into();
         }
+        if request.access == Access::ReadOnly {
+            // Nobody is there to answer, the sandbox refuses every change by itself.
+            options["approvalPolicy"] = "never".into();
+            options["sandbox"] = "read-only".into();
+        }
         if question {
             options["developerInstructions"] = ASIDE.into();
+        }
+        let mut permissions = json!({});
+        if request.checked {
+            // A conversation that is never saved shows which permissions apply here.
+            let mut probe = options.clone();
+            probe["ephemeral"] = true.into();
+            let real = wire.call("thread/start", probe, START).await?;
+            permissions = json!({ "approvalPolicy": real["approvalPolicy"], "approvalsReviewer": real["approvalsReviewer"], "sandboxPolicy": real["sandbox"] });
+        }
+        if let Some(bridge) = request.bridge {
+            // The core asks the user itself, and the user may take a while to answer.
+            let variables: serde_json::Map<String, Value> = bridge.variables.into_iter().map(|(name, value)| (name, value.into())).collect();
+            let server = json!({
+                "command": bridge.program, "args": bridge.arguments, "env": variables,
+                "default_tools_approval_mode": "approve", "tool_timeout_sec": DAY,
+            });
+            options["config"] = json!({ "mcp_servers.desk": server });
         }
         let method = match request.source {
             Some(source) => {
@@ -100,18 +141,22 @@ impl ProviderAdapter for Codex {
         let result = wire.call(method, options, START).await?;
         let thread = text(&result["thread"]["id"]).ok_or_else(|| Failure::new("agent_unexpected", "the answer has no thread"))?;
         let (turn, _) = watch::channel(None);
-        let link = Arc::new(Link { wire, thread: thread.clone(), turn, asked: Mutex::default() });
+        let link = Arc::new(Link { wire, thread: thread.clone(), permissions, turn, asked: Mutex::default() });
         let (tx, events) = mpsc::channel(256);
         tokio::spawn(listen(inbox, tx, Arc::downgrade(&link)));
         Ok(Connection { source: thread, link, events })
     }
 
-    async fn history(&self, folder: &str, source: &str) -> Result<Vec<PastItem>, Failure> {
+    async fn history(&self, home: Option<&str>, folder: &str, source: &str) -> Result<Vec<PastItem>, Failure> {
         let unavailable = |f: Failure| Failure::safe("history_unavailable", f.detail);
-        let (wire, _inbox) = self.start(folder, None).await.map_err(unavailable)?;
+        let (wire, _inbox) = self.start(home, folder, None).await.map_err(unavailable)?;
         let result = wire.call("thread/read", json!({ "threadId": source, "includeTurns": true }), START).await.map_err(unavailable)?;
         let turns = result["thread"]["turns"].as_array().into_iter().flatten();
         Ok(turns.flat_map(|t| t["items"].as_array().into_iter().flatten()).filter_map(past).collect())
+    }
+
+    fn checks_safely(&self) -> bool {
+        true
     }
 
     // Codex starts helpers from its own folder and wraps commands in the bwrap sandbox. Installed
@@ -138,6 +183,8 @@ fn past(item: &Value) -> Option<PastItem> {
 struct Link {
     wire: Arc<Wire>,
     thread: String,
+    // Sent with every message, empty when the conversation has the right ones.
+    permissions: Value,
     turn: watch::Sender<Option<String>>,
     // Requests of the tool that wait for the user, with their ID in its own form.
     asked: Mutex<HashMap<String, Value>>,
@@ -147,7 +194,10 @@ struct Link {
 impl AgentLink for Link {
     async fn send(&self, id: &EntryId, message: &str) -> Result<(), Failure> {
         let input = json!([{ "type": "text", "text": message, "text_elements": [] }]);
-        let params = json!({ "threadId": self.thread, "clientUserMessageId": id.0, "input": input });
+        let mut params = self.permissions.clone();
+        params["threadId"] = self.thread.clone().into();
+        params["clientUserMessageId"] = id.0.clone().into();
+        params["input"] = input;
         self.wire.call("turn/start", params, START).await.map(drop)
     }
 
@@ -298,7 +348,16 @@ mod tests {
     use super::*;
 
     fn process(name: &str, program: &str, command: &str) -> TaggedProcess {
-        TaggedProcess { pid: 1, born: 1, name: name.into(), program: Some(program.into()), command: command.into(), variables: Vec::new() }
+        TaggedProcess {
+            pid: 1,
+            born: 1,
+            name: name.into(),
+            program: Some(program.into()),
+            command: command.into(),
+            job: false,
+            tool: None,
+            variables: Vec::new(),
+        }
     }
 
     #[test]
@@ -329,6 +388,18 @@ mod tests {
         let strange = r#"{"method":"item/completed","params":{"item":{"type":"futureThing","id":"f"},"threadId":"t"}}"#;
         assert_eq!(read(strange), Some(AgentEvent::Activity { item: "f".into(), label: "futureThing".into() }));
         assert_eq!(read(r#"{"method":"something/new","params":{}}"#), None);
+    }
+
+    // The form comes from the answer of a real account.
+    #[test]
+    fn the_limits_of_an_account_are_read() {
+        let limits = json!({
+            "primary": { "usedPercent": 13, "windowDurationMins": 300, "resetsAt": 1797986152 },
+            "secondary": { "usedPercent": 50, "windowDurationMins": 10080, "resetsAt": null },
+            "planType": "team"
+        });
+        let windows = vec![UsageWindow { minutes: 300, used: 13, resets: Some(1797986152) }, UsageWindow { minutes: 10080, used: 50, resets: None }];
+        assert_eq!(usage(&limits), Usage { plan: Some("team".into()), windows });
     }
 
     #[test]

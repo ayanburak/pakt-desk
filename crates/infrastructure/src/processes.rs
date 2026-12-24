@@ -6,16 +6,32 @@
 // XXX: A command that clears its environment loses the tag and is not found. Codex starts its
 // MCP servers that way, which conveniently keeps them out of the list.
 
+use crate::jobs::JOB;
 use application::contracts::{ProcessHost, TaggedProcess};
 use async_trait::async_trait;
-use domain::{Leftover, SessionId};
+use domain::{Leftover, SessionId, Tool};
 use rustix::process::{Pid, Signal, kill_process};
 use std::fs;
 use std::time::Duration;
+use tokio::process::Command;
 use tokio::time::sleep;
 
 /// Name of the environment variable that carries the session ID into every command.
 pub const TAG: &str = "DESK_SESSION";
+
+// Only names of variables are kept, so the tool is part of the name.
+const TOOLS: [(Tool, &str); 3] = [(Tool::Codex, "DESK_BY_CODEX"), (Tool::Claude, "DESK_BY_CLAUDE"), (Tool::Antigravity, "DESK_BY_ANTIGRAVITY")];
+
+/// Marks everything a tool starts for a session, or nothing when it runs without one.
+pub(crate) fn tag(command: &mut Command, tool: Tool, session: Option<&str>) {
+    command.env_remove(TAG);
+    for (other, name) in TOOLS {
+        command.env_remove(name);
+        if let Some(session) = session.filter(|_| other == tool) {
+            command.env(TAG, session).env(name, "1");
+        }
+    }
+}
 
 const STEPS: u32 = 30;
 const STEP: Duration = Duration::from_millis(100);
@@ -59,7 +75,7 @@ fn alive(process: &Leftover) -> bool {
 
 // The start time is the twenty-second field. The name before it may contain spaces and brackets,
 // so counting starts after the last bracket. A finished process that nobody collected is gone.
-fn born(pid: u32) -> Option<u64> {
+pub(crate) fn born(pid: u32) -> Option<u64> {
     let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
     let mut fields = stat.rsplit_once(')')?.1.split_whitespace();
     if fields.next()? == "Z" { None } else { fields.nth(18)?.parse().ok() }
@@ -72,12 +88,15 @@ fn read(pid: u32, tag: &[u8]) -> Option<TaggedProcess> {
     }
     let name = |part: &[u8]| part.split(|b| *b == b'=').next().map(|n| String::from_utf8_lossy(n).into_owned());
     let line = fs::read(format!("/proc/{pid}/cmdline")).ok()?;
+    let variables: Vec<String> = environment.split(|b| *b == 0).filter_map(name).collect();
     Some(TaggedProcess {
         pid,
         born: born(pid)?,
         name: fs::read_to_string(format!("/proc/{pid}/comm")).ok()?.trim_end().into(),
         program: fs::read_link(format!("/proc/{pid}/exe")).ok().map(|p| p.to_string_lossy().into_owned()),
-        variables: environment.split(|b| *b == 0).filter_map(name).collect(),
+        job: variables.iter().any(|v| v == JOB),
+        tool: TOOLS.iter().find(|(_, name)| variables.iter().any(|v| v == name)).map(|(tool, _)| *tool),
+        variables,
         command: String::from_utf8_lossy(&line).replace('\0', " ").trim_end().into(),
     })
 }

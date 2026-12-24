@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 /// Version both sides must share.
-pub const CONTRACT: u32 = 3;
+pub const CONTRACT: u32 = 5;
 
 // --- Frames ---
 
@@ -61,6 +61,29 @@ pub enum Request {
     /// Stops the work of every session.
     StopAll,
     ListTools,
+    /// Lists the accounts the user added and the setups that could be added.
+    ListAccounts,
+    AddAccount {
+        tool: Tool,
+        home: String,
+        name: String,
+    },
+    RenameAccount {
+        account: String,
+        name: String,
+    },
+    /// Forgets an account in the application. The sign-in of the tool stays.
+    RemoveAccount {
+        account: String,
+    },
+    ArrangeAccounts {
+        accounts: Vec<String>,
+    },
+    /// Asks the tool how much of an account is used up. The answer may come after later ones.
+    ReadUsage {
+        account: String,
+        fresh: bool,
+    },
     RecentProjects,
     OpenProject {
         path: String,
@@ -74,10 +97,11 @@ pub enum Request {
     ListSessions {
         project: String,
     },
-    /// first is sent as soon as the agent is ready.
+    /// first is sent as soon as the agent is ready. Without an account the tool uses its own setup.
     StartSession {
         project: String,
         tool: Tool,
+        account: Option<String>,
         approvals: ApprovalMode,
         kind: SessionKind,
         origin: Option<String>,
@@ -111,6 +135,38 @@ pub enum Request {
     },
     End {
         session: String,
+    },
+    /// Chooses what happens when the account is used up.
+    SetQuotaPolicy {
+        session: String,
+        policy: QuotaPolicy,
+    },
+    /// Stops a job for the user.
+    StopJob {
+        session: String,
+        job: String,
+    },
+    /// The next four come from an agent. Its key names the session.
+    StartJob {
+        key: String,
+        command: String,
+    },
+    ListJobs {
+        key: String,
+    },
+    /// Answered when the job ends, or after a while when it still runs.
+    WaitForJob {
+        key: String,
+        job: String,
+    },
+    EndJob {
+        key: String,
+        job: String,
+    },
+    /// Moves a session that does not work right now to another account.
+    HandOff {
+        session: String,
+        account: String,
     },
     /// Lists the files of the project, also the ones that are no text.
     ListDocuments {
@@ -168,6 +224,9 @@ pub enum Request {
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Response {
+    Jobs {
+        jobs: Vec<Job>,
+    },
     Done,
     Projects {
         projects: Vec<Project>,
@@ -203,6 +262,13 @@ pub enum Response {
     },
     Tools {
         tools: Vec<ToolInfo>,
+    },
+    Accounts {
+        accounts: Vec<Account>,
+        found: Vec<Setup>,
+    },
+    Usage {
+        usage: Usage,
     },
     /// status is missing for a folder outside a repository.
     GitStatus {
@@ -240,10 +306,47 @@ pub struct Project {
 pub struct Session {
     pub id: String,
     pub tool: Tool,
+    pub account: Option<String>,
     pub title: String,
     pub state: SessionState,
     pub kind: SessionKind,
     pub origin: Option<String>,
+    pub policy: QuotaPolicy,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct Job {
+    pub id: String,
+    pub command: String,
+    pub state: JobState,
+    /// Known once the job has finished.
+    pub exit_code: Option<i32>,
+    /// The end of its output.
+    pub output: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum JobState {
+    Running,
+    Finished,
+    /// It is gone without an exit code, its outcome is unknown.
+    Lost,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "when", rename_all = "snake_case")]
+pub enum QuotaPolicy {
+    Ask,
+    Wait,
+    HandOff { order: AccountOrder, other_tools: bool },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum AccountOrder {
+    SoonestReset,
+    Listed,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -252,6 +355,38 @@ pub enum Tool {
     Codex,
     Claude,
     Antigravity,
+}
+
+/// A sign-in of an AI tool. home is its settings folder.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct Account {
+    pub id: String,
+    pub tool: Tool,
+    pub name: String,
+    pub home: String,
+}
+
+/// A settings folder found on this computer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct Setup {
+    pub tool: Tool,
+    pub home: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct Usage {
+    pub plan: Option<String>,
+    pub windows: Vec<UsageWindow>,
+}
+
+/// A limit that starts over after some time. used is in percent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct UsageWindow {
+    pub minutes: u32,
+    pub used: u32,
+    /// Seconds since the first day of 1970 in UTC.
+    #[ts(type = "number | null")]
+    pub resets: Option<i64>,
 }
 
 /// What to know before choosing a tool. Without a version it is not installed.
@@ -304,6 +439,8 @@ pub enum SessionState {
     Ready,
     Working,
     AwaitingApproval,
+    AwaitingQuota,
+    HandingOff,
     Interrupted,
     Failed,
     Ended,
@@ -333,6 +470,10 @@ pub struct Leftover {
 pub struct Entry {
     pub id: String,
     pub body: Body,
+    /// The job a command step shows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub job: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -367,6 +508,13 @@ pub enum Body {
     },
     Notice {
         code: String,
+        detail: String,
+    },
+    /// detail is what the new agent found. Without to no account has been chosen yet.
+    Handoff {
+        from: String,
+        to: String,
+        progress: Progress,
         detail: String,
     },
 }
@@ -518,6 +666,7 @@ mod tests {
         macro_rules! add {
             ($($name:ty),*) => { $(file.push_str(&format!("\nexport {}\n", <$name>::decl(&config)));)* };
         }
+        add!(Job, JobState, QuotaPolicy, AccountOrder, Account, Setup, Usage, UsageWindow);
         add!(Event, Tool, ToolInfo, GitStatus, FileChange, ChangeKind, Commit, Side, SessionKind, Document, DiskText, Draft);
         add!(ErrorInfo, Request, Response, Project, Session, ApprovalMode, SessionState, Cursor, View, Leftover, Entry);
         add!(Body, Delivery, Progress, Operation, Decision, SessionEvent, Change, ToolStatus);

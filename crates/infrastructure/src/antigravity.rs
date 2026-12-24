@@ -11,15 +11,15 @@
 // XXX: The tool changes files inside the project without asking, also in the mode that asks
 // before commands. No setting of the protocol changes this, the interface says so.
 
-use crate::processes::TAG;
+use crate::processes::tag;
 use crate::program::{ASIDE, is_program, locate, text, version};
 use crate::wire::{Wire, outcome};
 use application::Failure;
 use application::contracts::{
-    AgentEvent, AgentLink, Capabilities, CapabilityReader, Connection, OpenRequest, PastItem, ProviderAdapter, TaggedProcess, TurnEnd,
+    AgentEvent, AgentLink, Capabilities, CapabilityReader, Connection, OpenRequest, PastItem, ProviderAdapter, TaggedProcess, TurnEnd, UsageReader,
 };
 use async_trait::async_trait;
-use domain::{ApprovalMode, Decision, EntryId, Operation, Progress, SessionKind};
+use domain::{ApprovalMode, Decision, EntryId, Operation, Progress, SessionKind, Tool, Usage};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -48,10 +48,7 @@ impl Antigravity {
     async fn start(&self, folder: &str, session: Option<&str>) -> Result<(Arc<Wire>, mpsc::Receiver<Value>), Failure> {
         let mut command = Command::new(&self.program);
         command.arg("acp").current_dir(folder).env_remove(CHILD);
-        match session {
-            Some(id) => command.env(TAG, id),
-            None => command.env_remove(TAG),
-        };
+        tag(&mut command, Tool::Antigravity, session);
         let (wire, inbox) = Wire::start(command)?;
         let client = json!({ "name": "desk", "title": "Pakt Desk", "version": env!("CARGO_PKG_VERSION") });
         wire.call("initialize", json!({ "protocolVersion": 1, "clientCapabilities": {}, "clientInfo": client }), START).await?;
@@ -63,6 +60,15 @@ impl Antigravity {
 impl CapabilityReader for Antigravity {
     async fn capabilities(&self) -> Capabilities {
         Capabilities { version: version(&self.program).await, tested: TESTED, asks_for_files: false, closed_questions: false }
+    }
+}
+
+// The tool has one sign-in for the whole computer. Its limits are only shown by a command that
+// starts its server and leaves a conversation behind, which is too much for a glance.
+#[async_trait]
+impl UsageReader for Antigravity {
+    async fn usage(&self, _home: &str, _folder: &str) -> Result<Usage, Failure> {
+        Err(Failure::safe("usage_unsupported", "the tool does not report its limits"))
     }
 }
 
@@ -96,12 +102,16 @@ impl ProviderAdapter for Antigravity {
     }
 
     // Loading a session replays its whole conversation before the answer arrives.
-    async fn history(&self, folder: &str, source: &str) -> Result<Vec<PastItem>, Failure> {
+    async fn history(&self, _home: Option<&str>, folder: &str, source: &str) -> Result<Vec<PastItem>, Failure> {
         let unavailable = |f: Failure| Failure::safe("history_unavailable", f.detail);
         let (wire, mut inbox) = self.start(folder, None).await.map_err(unavailable)?;
         let options = json!({ "sessionId": source, "cwd": folder, "mcpServers": [] });
         let (_, replayed) = call(&wire, &mut inbox, "session/load", options).await.map_err(unavailable)?;
         Ok(past(&replayed))
+    }
+
+    fn checks_safely(&self) -> bool {
+        false
     }
 
     fn is_helper(&self, process: &TaggedProcess) -> bool {

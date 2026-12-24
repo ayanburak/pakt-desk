@@ -5,11 +5,11 @@
 
 use crate::translate::{self, out};
 use application::contracts::Draft;
-use application::{Documents, Failure, Git, NewSession, Sessions, Workspace};
+use application::{Accounts, Documents, Failure, Git, NewSession, Sessions, Workspace};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use client::{CONTRACT, Call, Frame, Reply, Request, Response};
-use domain::{Decision, EntryId, ProjectId, SessionId};
+use domain::{AccountId, Decision, EntryId, ProjectId, SessionId};
 use std::collections::HashMap;
 use std::error::Error;
 use std::path::Path;
@@ -19,8 +19,8 @@ use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::signal::unix::{SignalKind, signal};
-use tokio::sync::Notify;
 use tokio::sync::mpsc::{Sender, channel};
+use tokio::sync::{Notify, watch};
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, interval, sleep};
 
@@ -33,6 +33,7 @@ const CHECK: Duration = Duration::from_secs(1);
 struct Shared {
     workspace: Arc<Workspace>,
     sessions: Arc<Sessions>,
+    accounts: Arc<Accounts>,
     documents: Documents,
     git: Git,
     clients: AtomicUsize,
@@ -48,17 +49,24 @@ impl Shared {
         if stop {
             self.sessions.stop_all().await;
         }
-        Response::Retiring { busy: !self.sessions.active().is_empty() }
+        Response::Retiring { busy: !self.sessions.busy().is_empty() }
     }
 }
 
 /// Serves clients until the core is no longer needed.
-pub async fn serve(path: &Path, workspace: Arc<Workspace>, sessions: Arc<Sessions>, documents: Documents, git: Git) -> Result<(), Box<dyn Error>> {
+pub async fn serve(
+    path: &Path,
+    workspace: Arc<Workspace>,
+    sessions: Arc<Sessions>,
+    accounts: Arc<Accounts>,
+    documents: Documents,
+    git: Git,
+) -> Result<(), Box<dyn Error>> {
     // The lock proves that no other core lives, so the file is a remainder of a crash.
     let _ = std::fs::remove_file(path);
     let door = UnixListener::bind(path)?;
     let (clients, left, retiring) = (AtomicUsize::new(0), Notify::new(), AtomicBool::new(false));
-    let shared = Arc::new(Shared { workspace, sessions, documents, git, clients, left, retiring });
+    let shared = Arc::new(Shared { workspace, sessions, accounts, documents, git, clients, left, retiring });
     let user = rustix::process::getuid().as_raw();
     let (mut term, mut int) = (signal(SignalKind::terminate())?, signal(SignalKind::interrupt())?);
     let (mut clock, mut alone_since) = (interval(CHECK), Some(Instant::now()));
@@ -86,7 +94,7 @@ pub async fn serve(path: &Path, workspace: Arc<Workspace>, sessions: Arc<Session
             }
             _ = clock.tick() => {
                 if shared.retiring.load(Ordering::SeqCst) {
-                    if shared.sessions.active().is_empty() {
+                    if shared.sessions.busy().is_empty() {
                         break;
                     }
                 } else if alone_since.is_some_and(|since| since.elapsed() > GRACE) && rest(&shared) {
@@ -126,6 +134,8 @@ async fn talk(stream: UnixStream, shared: &Shared) {
             }
         }
     });
+    // Dropped when the client leaves.
+    let (left, _) = watch::channel(());
     let mut watched = HashMap::new();
     let mut folders: HashMap<String, JoinHandle<()>> = HashMap::new();
     let mut greeted = false;
@@ -149,7 +159,7 @@ async fn talk(stream: UnixStream, shared: &Shared) {
                 Err(Failure::new(code, format!("the running core uses contract {CONTRACT}")))
             }
             _ if !greeted => Err(Failure::safe("contract_mismatch", "the first request must be hello")),
-            Request::StartSession { .. } | Request::Send { .. } if shared.retiring.load(Ordering::SeqCst) => {
+            Request::StartSession { .. } | Request::Send { .. } | Request::StartJob { .. } if shared.retiring.load(Ordering::SeqCst) => {
                 Err(Failure::safe("core_retiring", "a newer window waits for this core to leave"))
             }
             Request::Attach { project, session, after } => {
@@ -172,11 +182,42 @@ async fn talk(stream: UnixStream, shared: &Shared) {
                     Err(failure) => Err(failure),
                 }
             }
+            // The tool takes seconds to answer, other requests of the client go on meanwhile.
+            Request::ReadUsage { account, fresh } => {
+                let (accounts, tx) = (shared.accounts.clone(), tx.clone());
+                tokio::spawn(async move {
+                    let answer = accounts.usage(&AccountId(account), fresh).await.map(|usage| Response::Usage { usage: out(usage) });
+                    let _ = tx.send(Frame::Reply { id, reply: answer.map_or_else(|f| Reply::Error(out(f)), Reply::Ok) }).await;
+                });
+                continue;
+            }
+            // Both can wait for a long time. A client that leaves gives its request up.
+            request @ (Request::StartJob { .. } | Request::WaitForJob { .. }) => {
+                let (sessions, tx) = (shared.sessions.clone(), tx.clone());
+                let gone = left.subscribe();
+                tokio::spawn(async move {
+                    let work = async {
+                        match request {
+                            Request::StartJob { key, command } => sessions.start_job(&key, command).await,
+                            Request::WaitForJob { key, job } => sessions.wait_for_job(&key, &job).await,
+                            _ => unreachable!("matched above"),
+                        }
+                    };
+                    tokio::select! {
+                        answer = work => {
+                            let reply = answer.map_or_else(|f| Reply::Error(out(f)), |job| Reply::Ok(Response::Jobs { jobs: vec![out(job)] }));
+                            let _ = tx.send(Frame::Reply { id, reply }).await;
+                        }
+                        () = closed(gone) => {}
+                    }
+                });
+                continue;
+            }
             Request::Detach { session } => {
                 watched.remove(&session).inspect(JoinHandle::abort);
                 Ok(Response::Done)
             }
-            Request::WatchDocuments { project } => match watch(&project, shared, tx.clone()).await {
+            Request::WatchDocuments { project } => match follow(&project, shared, tx.clone()).await {
                 Ok(task) => {
                     folders.insert(project, task).inspect(JoinHandle::abort);
                     Ok(Response::Done)
@@ -198,12 +239,16 @@ async fn talk(stream: UnixStream, shared: &Shared) {
         }
     }
     watched.values().chain(folders.values()).for_each(JoinHandle::abort);
-    drop(tx);
+    drop((tx, left));
     let _ = writer.await;
 }
 
+async fn closed(mut client: watch::Receiver<()>) {
+    while client.changed().await.is_ok() {}
+}
+
 // Dropping the task ends the watch. Several changes in a short time become one event.
-async fn watch(project: &str, shared: &Shared, tx: Sender<Frame>) -> Result<JoinHandle<()>, Failure> {
+async fn follow(project: &str, shared: &Shared, tx: Sender<Frame>) -> Result<JoinHandle<()>, Failure> {
     let (changed, mut changes) = channel(1);
     let mut watch = shared.documents.watch(&ProjectId(project.into()), changed).await?;
     let project = project.to_owned();
@@ -253,7 +298,7 @@ async fn forward(session: SessionId, mut events: tokio::sync::mpsc::Receiver<app
 }
 
 async fn handle(request: Request, shared: &Shared) -> Result<Response, Failure> {
-    let (workspace, sessions) = (&shared.workspace, &shared.sessions);
+    let (workspace, sessions, accounts) = (&shared.workspace, &shared.sessions, &shared.accounts);
     let done = |()| Response::Done;
     match request {
         Request::RecentProjects => Ok(Response::Projects { projects: workspace.recent()?.into_iter().map(out).collect() }),
@@ -262,7 +307,7 @@ async fn handle(request: Request, shared: &Shared) -> Result<Response, Failure> 
         // A project with a running task stays open, closing it must not end the work silently.
         Request::CloseProject { project } => {
             let project = ProjectId(project);
-            if sessions.list(&project)?.iter().any(|s| s.state.is_active()) {
+            if sessions.list(&project)?.iter().any(domain::Session::is_busy) {
                 return Err(Failure::safe("project_busy", "a session of the project is working"));
             }
             workspace.close(&project);
@@ -275,8 +320,17 @@ async fn handle(request: Request, shared: &Shared) -> Result<Response, Failure> 
             Ok(Response::Done)
         }
         Request::ListTools => Ok(Response::Tools { tools: sessions.tools().await.into_iter().map(out).collect() }),
-        Request::StartSession { project, tool, approvals, kind, origin, first } => {
-            let new = NewSession { tool: translate::tool(tool), approvals: translate::approvals(approvals), kind: translate::kind(kind), origin, first };
+        Request::ListAccounts => {
+            let (added, found) = (accounts.list()?, accounts.found()?);
+            Ok(Response::Accounts { accounts: added.into_iter().map(out).collect(), found: found.into_iter().map(out).collect() })
+        }
+        Request::AddAccount { tool, home, name } => accounts.add(translate::tool(tool), &home, &name).map(|_| Response::Done),
+        Request::RenameAccount { account, name } => accounts.rename(&AccountId(account), &name).map(done),
+        Request::RemoveAccount { account } => accounts.remove(&AccountId(account)).map(done),
+        Request::ArrangeAccounts { accounts: order } => accounts.arrange(&order.into_iter().map(AccountId).collect::<Vec<_>>()).map(done),
+        Request::StartSession { project, tool, account, approvals, kind, origin, first } => {
+            let (tool, account) = (translate::tool(tool), account.map(AccountId));
+            let new = NewSession { tool, account, approvals: translate::approvals(approvals), kind: translate::kind(kind), origin, first };
             sessions.start(&ProjectId(project), new).map(|s| Response::Session { session: out(s) })
         }
         Request::ListDocuments { project } => {
@@ -312,8 +366,23 @@ async fn handle(request: Request, shared: &Shared) -> Result<Response, Failure> 
         Request::Stop { session } => sessions.stop(&SessionId(session)).await.map(done),
         Request::Terminate { session } => sessions.terminate(&SessionId(session)).await.map(done),
         Request::Retry { session } => sessions.retry(&SessionId(session)).await.map(done),
+        Request::SetQuotaPolicy { session, policy } => sessions.set_policy(&SessionId(session), translate::policy(policy)).await.map(done),
+        Request::StopJob { session, job } => {
+            sessions.stop_job(&SessionId(session), &job);
+            Ok(Response::Done)
+        }
+        Request::ListJobs { key } => Ok(Response::Jobs { jobs: sessions.jobs(&key)?.into_iter().map(out).collect() }),
+        Request::EndJob { key, job } => sessions.end_job(&key, &job).map(done),
+        Request::HandOff { session, account } => sessions.hand_off(&SessionId(session), AccountId(account)).await.map(done),
         Request::End { session } => sessions.end(&SessionId(session)).await.map(done),
-        Request::Hello { .. } | Request::Retire { .. } | Request::Attach { .. } | Request::Detach { .. } | Request::WatchDocuments { .. } => {
+        Request::Hello { .. }
+        | Request::Retire { .. }
+        | Request::Attach { .. }
+        | Request::Detach { .. }
+        | Request::ReadUsage { .. }
+        | Request::StartJob { .. }
+        | Request::WaitForJob { .. }
+        | Request::WatchDocuments { .. } => {
             unreachable!("handled by the caller")
         }
     }

@@ -13,22 +13,25 @@
 // XXX: The control messages are the ones the official SDK exchanges with the program. The help of
 // the command does not describe them, an update can change them without notice.
 
-use crate::processes::TAG;
-use crate::program::{ASIDE, is_program, locate, text, version};
+use crate::processes::tag;
+use crate::program::{ASIDE, is_program, locate, settle, text, version};
 use crate::wire::Wire;
 use application::Failure;
 use application::contracts::{
-    AgentEvent, AgentLink, Capabilities, CapabilityReader, Connection, OpenRequest, PastItem, ProviderAdapter, TaggedProcess, ToolStatus, TurnEnd,
+    Access, AgentEvent, AgentLink, Capabilities, CapabilityReader, Connection, OpenRequest, PastItem, ProviderAdapter, TaggedProcess, ToolStatus, TurnEnd,
+    UsageReader,
 };
 use async_trait::async_trait;
-use domain::{ApprovalMode, Decision, EntryId, Operation, Progress, SessionKind};
+use domain::{ApprovalMode, Decision, EntryId, Operation, Progress, SessionKind, Tool, Usage, UsageWindow};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{BufRead, BufReader};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
+use time::OffsetDateTime;
+use time::format_description::well_known::Rfc3339;
 use tokio::process::Command;
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::{Duration, timeout};
@@ -47,8 +50,8 @@ const FILE_TOOLS: [&str; 3] = ["Edit", "Write", "NotebookEdit"];
 pub struct Claude {
     program: String,
     found: Option<PathBuf>,
-    // The folder that holds the conversations of the tool.
-    projects: Option<PathBuf>,
+    // The settings folder of the tool when no account names another one.
+    home: Option<PathBuf>,
 }
 
 impl Claude {
@@ -56,27 +59,49 @@ impl Claude {
         let program = program.into();
         let own = std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from);
         let home = own.or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".claude")));
-        Claude { found: locate(&program), program, projects: home.map(|h| h.join("projects")) }
+        Claude { found: locate(&program), program, home }
     }
 
     // The folder is named after the project in a form that long paths shorten, the file is not.
-    fn transcript(&self, id: &str) -> Option<PathBuf> {
+    fn transcript(&self, home: Option<&str>, id: &str) -> Option<PathBuf> {
         let name = format!("{id}.jsonl");
-        std::fs::read_dir(self.projects.as_ref()?).ok()?.flatten().map(|f| f.path().join(&name)).find(|p| p.is_file())
+        std::fs::read_dir(home.map(Path::new).or(self.home.as_deref())?.join("projects")).ok()?.flatten().map(|f| f.path().join(&name)).find(|p| p.is_file())
     }
 
-    fn command(&self, request: &OpenRequest, id: &str) -> Command {
+    fn plain(&self, home: Option<&str>) -> Command {
         let mut command = Command::new(&self.program);
         for name in INHERITED {
             command.env_remove(name);
         }
-        command.current_dir(&request.folder).env(TAG, &request.session.0);
+        settle(&mut command, "CLAUDE_CONFIG_DIR", ".claude", home);
+        command
+    }
+
+    fn command(&self, request: &OpenRequest, id: &str) -> Command {
+        let home = request.home.as_deref();
+        let mut command = self.plain(home);
+        command.current_dir(&request.folder);
+        tag(&mut command, Tool::Claude, Some(&request.session.0));
         command.args(["-p", "--verbose", "--input-format", "stream-json", "--output-format", "stream-json"]);
         command.args(["--include-partial-messages", "--replay-user-messages", "--permission-prompt-tool", "stdio"]);
         // A conversation without a message was never saved and cannot be resumed.
-        command.args([if self.transcript(id).is_some() { "--resume" } else { "--session-id" }, id]);
+        command.args([if self.transcript(home, id).is_some() { "--resume" } else { "--session-id" }, id]);
         if request.kind == SessionKind::Question {
             command.args(["--tools", "", "--strict-mcp-config", "--append-system-prompt", ASIDE]);
+            return command;
+        }
+        let looks = request.access == Access::ReadOnly;
+        if let Some(bridge) = &request.bridge {
+            // The bridge inherits the variables. On the command line other users could read the key.
+            command.envs(bridge.variables.iter().map(|(name, value)| (name, value)));
+            let servers = json!({ "mcpServers": { "desk": { "command": bridge.program, "args": bridge.arguments } } });
+            // The core asks the user itself before it starts a job.
+            let tools = if looks { "mcp__desk__list_jobs,mcp__desk__wait_for_job" } else { "mcp__desk" };
+            command.args(["--mcp-config", &servers.to_string(), "--allowedTools", tools]);
+        }
+        if looks {
+            // The remaining tools can only look, whatever the settings of the user allow.
+            command.args(["--tools", "Read,Glob,Grep", "--strict-mcp-config"]);
             return command;
         }
         // This tool asks through a form the application cannot show yet. Without it the agent asks
@@ -99,34 +124,69 @@ impl CapabilityReader for Claude {
 }
 
 #[async_trait]
+impl UsageReader for Claude {
+    // No message is sent, so no model runs and no conversation is saved.
+    async fn usage(&self, home: &str, folder: &str) -> Result<Usage, Failure> {
+        let mut command = self.plain(Some(home));
+        command.current_dir(folder);
+        tag(&mut command, Tool::Claude, None);
+        command.args(["-p", "--verbose", "--input-format", "stream-json", "--output-format", "stream-json"]);
+        command.args(["--strict-mcp-config", "--no-session-persistence"]);
+        let (wire, mut inbox) = Wire::start(command)?;
+        control(&wire, &mut inbox, "initialize").await?;
+        usage(&control(&wire, &mut inbox, "get_usage").await?).ok_or_else(|| Failure::safe("usage_unsupported", "the account reports no limits"))
+    }
+}
+
+fn usage(answer: &Value) -> Option<Usage> {
+    let window = |name: &str, minutes| {
+        let window = &answer["rate_limits"][name];
+        let resets = window["resets_at"].as_str().and_then(|at| OffsetDateTime::parse(at, &Rfc3339).ok()).map(OffsetDateTime::unix_timestamp);
+        Some(UsageWindow { minutes, used: window["utilization"].as_f64()?.round() as u32, resets })
+    };
+    let windows: Vec<UsageWindow> = [("five_hour", 300), ("seven_day", 10080)].into_iter().filter_map(|(name, minutes)| window(name, minutes)).collect();
+    (!windows.is_empty()).then(|| Usage { plan: text(&answer["subscription_type"]), windows })
+}
+
+// Used before the first message only, other messages that arrive meanwhile carry nothing yet.
+async fn control(wire: &Wire, inbox: &mut mpsc::Receiver<Value>, name: &str) -> Result<Value, Failure> {
+    wire.send(json!({ "type": "control_request", "request_id": name, "request": { "subtype": name } })).await?;
+    let answered = async {
+        while let Some(message) = inbox.recv().await {
+            let response = &message["response"];
+            if message["type"] == "control_response" && response["request_id"] == name {
+                return match text(&response["error"]) {
+                    Some(error) => Err(Failure::safe("agent_refused", error)),
+                    None => Ok(response["response"].clone()),
+                };
+            }
+        }
+        Err(Failure::safe("agent_closed", wire.trouble()))
+    };
+    timeout(START, answered).await.map_err(|_| Failure::safe("agent_silent", format!("no answer to {name}")))?
+}
+
+#[async_trait]
 impl ProviderAdapter for Claude {
     async fn open(&self, request: OpenRequest) -> Result<Connection, Failure> {
-        let id = request.source.clone().unwrap_or_else(|| request.session.0.clone());
+        let id = request.source.clone().unwrap_or_else(|| request.name.clone());
         let (wire, mut inbox) = Wire::start(self.command(&request, &id))?;
-        wire.send(json!({ "type": "control_request", "request_id": "start", "request": { "subtype": "initialize" } })).await?;
-        let started = async {
-            while let Some(message) = inbox.recv().await {
-                if message["type"] == "control_response" && message["response"]["request_id"] == "start" {
-                    return match text(&message["response"]["error"]) {
-                        Some(error) => Err(Failure::safe("agent_refused", error)),
-                        None => Ok(()),
-                    };
-                }
-            }
-            Err(Failure::safe("agent_closed", wire.trouble()))
-        };
-        timeout(START, started).await.map_err(|_| Failure::safe("agent_silent", "no answer to initialize"))??;
+        control(&wire, &mut inbox, "initialize").await?;
         let link = Arc::new(Link { wire, sent: Mutex::default(), asked: Mutex::default(), declined: Mutex::default(), stopping: AtomicBool::new(false) });
         let (tx, events) = mpsc::channel(256);
         tokio::spawn(listen(inbox, tx, Arc::downgrade(&link)));
         Ok(Connection { source: id, link, events })
     }
 
-    async fn history(&self, _folder: &str, source: &str) -> Result<Vec<PastItem>, Failure> {
+    async fn history(&self, home: Option<&str>, _folder: &str, source: &str) -> Result<Vec<PastItem>, Failure> {
         let unavailable = |detail: String| Failure::safe("history_unavailable", detail);
-        let path = self.transcript(source).ok_or_else(|| unavailable(format!("no conversation {source}")))?;
+        let path = self.transcript(home, source).ok_or_else(|| unavailable(format!("no conversation {source}")))?;
         let read = move || File::open(path).map(|file| past(BufReader::new(file).lines().map_while(Result::ok)));
         tokio::task::spawn_blocking(read).await.map_err(|e| unavailable(e.to_string()))?.map_err(|e| unavailable(e.to_string()))
+    }
+
+    fn checks_safely(&self) -> bool {
+        true
     }
 
     fn is_helper(&self, process: &TaggedProcess) -> bool {
@@ -483,6 +543,15 @@ mod tests {
         assert_eq!(end, TurnEnd::Failed { code: "quota_exhausted", detail: "limit".into() });
     }
 
+    // The form comes from the answer of a real account.
+    #[test]
+    fn the_limits_of_an_account_are_read() {
+        let limits = json!({ "five_hour": { "utilization": 12, "resets_at": "2026-12-23T02:00:00+00:00" }, "seven_day": { "utilization": 88.7, "resets_at": null }, "seven_day_opus": null });
+        let windows = vec![UsageWindow { minutes: 300, used: 12, resets: Some(1797991200) }, UsageWindow { minutes: 10080, used: 89, resets: None }];
+        assert_eq!(usage(&json!({ "subscription_type": "pro", "rate_limits": limits })), Some(Usage { plan: Some("pro".into()), windows }));
+        assert_eq!(usage(&json!({ "rate_limits": null })), None);
+    }
+
     #[test]
     fn the_history_names_texts_like_the_stream() {
         let lines = [
@@ -508,13 +577,15 @@ mod tests {
 
     #[test]
     fn servers_of_the_tool_are_no_commands() {
-        let claude = Claude { program: "claude".into(), found: None, projects: None };
+        let claude = Claude { program: "claude".into(), found: None, home: None };
         let process = |variables: &[&str]| TaggedProcess {
             pid: 1,
             born: 1,
             name: "node".into(),
             program: None,
             command: "node server.js".into(),
+            job: false,
+            tool: None,
             variables: variables.iter().map(|v| (*v).into()).collect(),
         };
         assert!(claude.is_helper(&process(&["PATH", "CLAUDECODE"])));

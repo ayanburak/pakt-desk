@@ -23,6 +23,20 @@ pub(crate) fn locate(program: &str) -> Option<PathBuf> {
     std::env::split_paths(&std::env::var_os("PATH")?).map(|f| f.join(program)).find(|p| p.is_file())
 }
 
+/// Points a tool to the settings folder of an account through its variable.
+///
+/// The usual folder is named by leaving the variable out. Claude Code looks for some of its files
+/// elsewhere as soon as the variable is there.
+pub(crate) fn settle(command: &mut Command, variable: &str, usual: &str, home: Option<&str>) {
+    let Some(home) = home else { return };
+    let own = std::env::var_os("HOME").is_some_and(|h| Path::new(&h).join(usual) == Path::new(home));
+    if own {
+        command.env_remove(variable)
+    } else {
+        command.env(variable, home)
+    };
+}
+
 /// Returns the version of a program, or nothing when it does not start.
 pub(crate) async fn version(program: &str) -> Option<String> {
     let mut command = Command::new(program);

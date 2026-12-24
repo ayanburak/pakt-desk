@@ -2,7 +2,7 @@
 
 An AI workspace for documents and projects. The package is called `pakt-desk`, while the command, the data folders and the code use the short name `desk`.
 
-The application is at an early stage. A folder can be opened and trusted, and its documents, code and images open as tabs. Markdown is edited as formatted text or source, code with highlighting. Codex, Claude Code or Antigravity can work on the project in a conversation beside the text, and selected text can be sent to that conversation or to a side question it never sees. Changed files, comparisons and the history of a Git repository are shown and never changed. When the window closes during work, that work can be stopped or continued in the background. Several accounts, a terminal and commits follow in later milestones. The plan is in the [roadmap](docs/production/yol-haritasi.md) and the design in the [documentation](docs/README.md).
+The application is at an early stage. A folder can be opened and trusted, and its documents, code and images open as tabs. Markdown is edited as formatted text or source, code with highlighting. Codex, Claude Code or Antigravity can work on the project in a conversation beside the text, and selected text can be sent to that conversation or to a side question it never sees. Changed files, comparisons and the history of a Git repository are shown and never changed. When the window closes during work, that work can be stopped or continued in the background. Several accounts of the same tool can be used, with their limits in view. When an account is used up, the work can wait for its limit or move to another account. A terminal and commits follow in later milestones. The plan is in the [roadmap](docs/production/yol-haritasi.md) and the design in the [documentation](docs/README.md).
 
 ## Requirements
 
@@ -39,7 +39,7 @@ python3 tools/check.py
 
 ## Stored data
 
-Conversations and the files of the web engine are kept below `~/.local/share/desk` and logs below `~/.local/state/desk`. The answers themselves stay in the history of the tool that gave them. Unsaved text is kept there as well until it is saved. Deleting these folders removes everything the application has stored.
+Conversations and the files of the web engine are kept below `~/.local/share/desk` and logs below `~/.local/state/desk`. The output of long jobs is kept there in the folder `jobs` and removed thirty days after a job has ended. The answers themselves stay in the history of the tool that gave them. Unsaved text is kept there as well until it is saved. Deleting these folders removes everything the application has stored.
 
 ## License
 

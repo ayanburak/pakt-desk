@@ -24,3 +24,4 @@ macro_rules! identity {
 identity!(ProjectId);
 identity!(SessionId);
 identity!(EntryId);
+identity!(AccountId);

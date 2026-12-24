@@ -24,7 +24,7 @@ fn start(project: impl Into<String>, approvals: ApprovalMode) -> Request {
 }
 
 fn start_with(tool: Tool, project: impl Into<String>, approvals: ApprovalMode) -> Request {
-    Request::StartSession { project: project.into(), tool, approvals, kind: SessionKind::Lead, origin: None, first: None }
+    Request::StartSession { project: project.into(), tool, account: None, approvals, kind: SessionKind::Lead, origin: None, first: None }
 }
 
 struct Home {
@@ -57,7 +57,7 @@ impl Home {
         let mut command = Command::new(env!("CARGO_BIN_EXE_desk-core"));
         let at = |name: &str| self.folder.path().join(name);
         command.env("HOME", self.folder.path()).env("XDG_DATA_HOME", at("data")).env("XDG_STATE_HOME", at("state")).env("XDG_RUNTIME_DIR", at("run"));
-        command.env_remove("CLAUDE_CONFIG_DIR");
+        command.env_remove("CLAUDE_CONFIG_DIR").env_remove("CODEX_HOME");
         for tool in ["codex", "claude", "antigravity"] {
             let program = format!("{}/../../tests/{tool}_stand_in.py", env!("CARGO_MANIFEST_DIR"));
             command.env(format!("DESK_{}", tool.to_uppercase()), program);
@@ -266,7 +266,7 @@ async fn a_failed_turn_explains_itself_and_the_session_goes_on() {
     let project = home.open(&window).await;
     let session = window.begin(&project, ApprovalMode::ToolSettings).await;
     window.say(&session, "quota").await;
-    window.until("the notice", |w| w.noticed("quota_exhausted") && w.state == SessionState::Ready).await;
+    window.until("the notice", |w| w.noticed("quota_exhausted") && w.state == SessionState::AwaitingQuota).await;
     window.say(&session, "die").await;
     window.until("the lost agent", |w| w.noticed("agent_closed") && w.state == SessionState::Interrupted).await;
     window.say(&session, "again").await;
@@ -479,6 +479,7 @@ async fn a_side_question_stays_out_of_the_lead_conversation() {
     let request = Request::StartSession {
         project: project.clone(),
         tool: Tool::Codex,
+        account: None,
         approvals: ApprovalMode::ToolSettings,
         kind: SessionKind::Question,
         origin: Some("plan.md".into()),
@@ -566,7 +567,7 @@ async fn side_questions_of_every_tool_stay_in_their_own_folder() {
     let project = home.open(&window).await;
     for (tool, limits) in [(Tool::Claude, "''"), (Tool::Antigravity, "True")] {
         let (kind, first) = (SessionKind::Question, Some("tools".into()));
-        let request = Request::StartSession { project: project.clone(), tool, approvals: ApprovalMode::AskFirst, kind, origin: None, first };
+        let request = Request::StartSession { project: project.clone(), tool, account: None, approvals: ApprovalMode::AskFirst, kind, origin: None, first };
         let Response::Session { session } = window.ask(request).await else { panic!() };
         window.attach(&project, &session.id, None).await;
         window.until("the answer", |w| w.state == SessionState::Ready && !w.answers().is_empty()).await;
@@ -582,6 +583,283 @@ async fn a_missing_tool_is_shown_openly() {
     let Response::Tools { tools } = window.ask(Request::ListTools).await else { panic!() };
     let versions: Vec<_> = tools.iter().map(|t| (t.tool, t.version.as_deref())).collect();
     assert_eq!(versions, [(Tool::Codex, None), (Tool::Claude, Some("2.1.356")), (Tool::Antigravity, Some("1.6.2"))]);
+}
+
+// --- Accounts ---
+
+#[tokio::test]
+async fn each_account_keeps_its_own_conversations_and_limits() {
+    let mut home = Home::new();
+    for path in [".codex", ".codex-2", ".claude-2/projects"] {
+        std::fs::create_dir_all(home.folder.path().join(path)).unwrap();
+    }
+    for path in [".codex/auth.json", ".codex-2/auth.json"] {
+        std::fs::write(home.folder.path().join(path), "").unwrap();
+    }
+    home.start();
+    let mut window = home.window().await;
+    let Response::Accounts { accounts, found } = window.ask(Request::ListAccounts).await else { panic!() };
+    assert_eq!((accounts.len(), found.len()), (0, 3), "nothing is added without the user");
+    for setup in found {
+        let name = setup.home.rsplit('/').next().unwrap().to_owned();
+        window.ask(Request::AddAccount { tool: setup.tool, home: setup.home, name }).await;
+    }
+    let Response::Accounts { accounts, found } = window.ask(Request::ListAccounts).await else { panic!() };
+    assert_eq!(accounts.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(), [".codex", ".codex-2", ".claude-2"]);
+    assert!(found.is_empty());
+    for (account, used) in accounts.iter().zip([40, 40, 12]) {
+        let Response::Usage { usage } = window.ask(Request::ReadUsage { account: account.id.clone(), fresh: false }).await else { panic!() };
+        assert_eq!((usage.plan.as_deref(), usage.windows), (Some(account.name.as_str()), vec![UsageWindow { minutes: 300, used, resets: Some(4102444800) }]));
+    }
+
+    let project = home.open(&window).await;
+    let second = &accounts[1];
+    let start = |tool| Request::StartSession {
+        project: project.clone(),
+        tool,
+        account: Some(second.id.clone()),
+        approvals: ApprovalMode::ToolSettings,
+        kind: SessionKind::Lead,
+        origin: None,
+        first: Some("account".into()),
+    };
+    assert_eq!(window.link.request(start(Tool::Claude)).await.unwrap_err().code, "account_unknown");
+    let Response::Session { session } = window.ask(start(Tool::Codex)).await else { panic!() };
+    window.attach(&project, &session.id, None).await;
+    window.until("the answer", |w| w.state == SessionState::Ready && !w.answers().is_empty()).await;
+    assert_eq!(window.answers(), [".codex-2"]);
+
+    // A removed account is no longer offered, its conversation still opens.
+    window.ask(Request::RemoveAccount { account: second.id.clone() }).await;
+    home.kill();
+    home.start();
+    let mut window = home.window().await;
+    let Response::Accounts { accounts, found } = window.ask(Request::ListAccounts).await else { panic!() };
+    assert_eq!((accounts.len(), found.len()), (2, 1));
+    let project = home.open(&window).await;
+    window.attach(&project, &session.id, None).await;
+    window.until("the history", |w| !w.answers().is_empty()).await;
+    assert_eq!(window.answers(), [".codex-2"]);
+}
+
+// --- Continuity ---
+
+// Returns the IDs of the added accounts in their order.
+async fn with_accounts(home: &Home, window: &Window, names: &[(Tool, &str)]) -> Vec<String> {
+    for (tool, name) in names {
+        let folder = home.folder.path().join(name);
+        std::fs::create_dir_all(&folder).unwrap();
+        window.ask(Request::AddAccount { tool: *tool, home: folder.display().to_string(), name: (*name).into() }).await;
+    }
+    let Response::Accounts { accounts, .. } = window.ask(Request::ListAccounts).await else { panic!() };
+    accounts.into_iter().map(|a| a.id).collect()
+}
+
+async fn begin_on(window: &mut Window, project: &str, account: &str, approvals: ApprovalMode) -> String {
+    let (project, account, kind) = (project.to_owned(), Some(account.to_owned()), SessionKind::Lead);
+    let request = Request::StartSession { project: project.clone(), tool: Tool::Codex, account, approvals, kind, origin: None, first: None };
+    let Response::Session { session } = window.ask(request).await else { panic!() };
+    window.attach(&project, &session.id, None).await;
+    window.until("a ready session", |w| w.state == SessionState::Ready).await;
+    session.id
+}
+
+fn handoff(window: &Window) -> Option<(String, String, Progress, String)> {
+    window.seen.iter().rev().find_map(|e| match &e.body {
+        Body::Handoff { from, to, progress, detail } => Some((from.clone(), to.clone(), *progress, detail.clone())),
+        _ => None,
+    })
+}
+
+#[tokio::test]
+async fn a_waiting_session_goes_on_after_the_limit_without_a_window() {
+    let mut home = Home::new();
+    home.start();
+    let mut window = home.window().await;
+    let accounts = with_accounts(&home, &window, &[(Tool::Codex, ".codex")]).await;
+    let project = home.open(&window).await;
+    let session = begin_on(&mut window, &project, &accounts[0], ApprovalMode::ToolSettings).await;
+    window.say(&session, "quota 9").await;
+    window.until("the limit", |w| w.state == SessionState::AwaitingQuota).await;
+    let Response::Sessions { sessions } = window.ask(Request::ListActive).await else { panic!() };
+    assert!(sessions.is_empty(), "nothing goes on before the user decides");
+    window.ask(Request::SetQuotaPolicy { session: session.clone(), policy: QuotaPolicy::Wait }).await;
+    let Response::Sessions { sessions } = window.ask(Request::ListActive).await else { panic!() };
+    assert_eq!(sessions.len(), 1, "a waiting session keeps the core alive");
+    drop(window);
+    // Longer than an idle core would stay and shorter than the limit.
+    sleep(Duration::from_secs(7)).await;
+    let mut window = home.window().await;
+    let project = home.open(&window).await;
+    window.attach(&project, &session, None).await;
+    window.until("the end", |w| w.state == SessionState::Ready && !w.answers().is_empty()).await;
+    assert!(window.answers()[0].starts_with("You said: The usage limit interrupted") && window.answers()[0].ends_with("quota 9"));
+    assert!(window.noticed("quota_renewed"));
+}
+
+#[tokio::test]
+async fn the_next_free_account_checks_the_task_and_takes_over() {
+    let mut home = Home::new();
+    home.start();
+    let mut window = home.window().await;
+    let names = [(Tool::Codex, ".codex"), (Tool::Codex, ".codex-2"), (Tool::Antigravity, ".gemini"), (Tool::Codex, ".codex-3")];
+    let accounts = with_accounts(&home, &window, &names).await;
+    std::fs::write(home.folder.path().join(".codex-2/limit"), "4102444800").unwrap();
+    let project = home.open(&window).await;
+    let session = begin_on(&mut window, &project, &accounts[0], ApprovalMode::ToolSettings).await;
+    window.say(&session, "hello").await;
+    window.until("the answer", |w| w.state == SessionState::Ready && !w.answers().is_empty()).await;
+    let policy = QuotaPolicy::HandOff { order: AccountOrder::Listed, other_tools: true };
+    window.ask(Request::SetQuotaPolicy { session: session.clone(), policy }).await;
+    window.say(&session, "quota 60").await;
+    window.until("the handoff", |w| w.state == SessionState::Ready && w.answers().len() == 2).await;
+    let passed = (".codex".to_owned(), ".codex-3".to_owned(), Progress::Completed, "never read-only".to_owned());
+    assert_eq!(handoff(&window), Some(passed), "a full account and one without limits are left out");
+    assert!(window.answers()[1].starts_with("You said: You now have control"));
+    window.say(&session, "account").await;
+    window.until("the answer", |w| w.state == SessionState::Ready && w.answers().len() == 3).await;
+    assert_eq!(window.answers()[2], ".codex-3");
+    window.say(&session, "folder").await;
+    window.until("the answer", |w| w.state == SessionState::Ready && w.answers().len() == 4).await;
+    assert!(window.answers()[3].ends_with("None None"), "the limits of the check end with it: {}", window.answers()[3]);
+    let before: Vec<String> = window.answers().into_iter().map(Into::into).collect();
+
+    home.kill();
+    home.start();
+    let mut window = home.window().await;
+    let project = home.open(&window).await;
+    window.attach(&project, &session, None).await;
+    window.until("the history", |w| w.answers().len() == 4).await;
+    sleep(Duration::from_millis(300)).await;
+    assert_eq!(window.answers(), before, "both accounts give their part and the check stays hidden");
+}
+
+#[tokio::test]
+async fn a_blocked_check_leaves_the_task_where_it_was() {
+    let mut home = Home::new();
+    home.start();
+    let mut window = home.window().await;
+    let accounts = with_accounts(&home, &window, &[(Tool::Codex, ".codex"), (Tool::Codex, ".codex-2"), (Tool::Antigravity, ".gemini")]).await;
+    let project = home.open(&window).await;
+    let session = begin_on(&mut window, &project, &accounts[0], ApprovalMode::ToolSettings).await;
+    let same = Request::HandOff { session: session.clone(), account: accounts[0].clone() };
+    assert_eq!(window.link.request(same).await.unwrap_err().code, "handoff_same_account");
+    for (account, code) in [(1, "handoff_blocked"), (2, "handoff_unsupported")] {
+        std::fs::write(home.project().join("blocked"), "").unwrap();
+        window.ask(Request::HandOff { session: session.clone(), account: accounts[account].clone() }).await;
+        window.until("the refusal", |w| w.state == SessionState::Ready && w.noticed(code)).await;
+        assert_eq!(handoff(&window).unwrap().2, Progress::Failed);
+    }
+    window.say(&session, "account").await;
+    window.until("the answer", |w| w.state == SessionState::Ready && !w.answers().is_empty()).await;
+    assert_eq!(window.answers(), [".codex"]);
+}
+
+#[tokio::test]
+async fn a_running_command_survives_a_handoff_to_another_tool() {
+    let nap = nap(35);
+    let mut home = Home::new();
+    home.start();
+    let mut window = home.window().await;
+    let accounts = with_accounts(&home, &window, &[(Tool::Codex, ".codex"), (Tool::Claude, ".claude")]).await;
+    let project = home.open(&window).await;
+    let session = begin_on(&mut window, &project, &accounts[0], ApprovalMode::ToolSettings).await;
+    window.say(&session, &format!("run exec {nap}")).await;
+    while !running(&nap) {
+        sleep(Duration::from_millis(20)).await;
+    }
+    window.ask(Request::Stop { session: session.clone() }).await;
+    window.until("the leftover", |w| !w.leftovers.is_empty()).await;
+    window.ask(Request::HandOff { session: session.clone(), account: accounts[1].clone() }).await;
+    window.until("the handoff", |w| w.state == SessionState::Ready && w.answers().iter().any(|a| a.contains("You now have control"))).await;
+    assert_eq!(handoff(&window).unwrap().3, "Read,Glob,Grep");
+    assert!(running(&nap));
+    sleep(Duration::from_millis(500)).await;
+    window.say(&session, "hello").await;
+    window.until("the answer", |w| w.state == SessionState::Ready && w.answers().last() == Some(&"You said: hello")).await;
+    assert_eq!(window.leftovers.iter().map(|l| l.command.as_str()).collect::<Vec<_>>(), [nap.as_str()], "only the command is listed");
+    window.ask(Request::Terminate { session }).await;
+    window.until("the cleanup", |w| w.leftovers.is_empty()).await;
+    assert!(!running(&nap));
+}
+
+fn job(window: &Window) -> Option<(String, Progress, String)> {
+    window.seen.iter().rev().find_map(|e| match &e.body {
+        Body::Command { progress, output, .. } => Some((e.job.clone()?, *progress, output.clone())),
+        _ => None,
+    })
+}
+
+async fn decide(window: &mut Window, session: &str, accept: bool) {
+    window.until("the request", |w| w.state == SessionState::AwaitingApproval && w.waiting().is_some()).await;
+    let entry = window.waiting().unwrap();
+    window.ask(Request::Answer { session: session.into(), entry, accept }).await;
+}
+
+#[tokio::test]
+async fn a_job_starts_only_after_approval_and_can_be_stopped() {
+    let nap = nap(36);
+    let mut home = Home::new();
+    home.start();
+    let mut window = home.window().await;
+    let project = home.open(&window).await;
+    let session = window.begin(&project, ApprovalMode::ToolSettings).await;
+    window.say(&session, "tool start_job touch declined").await;
+    decide(&mut window, &session, false).await;
+    window.until("the end", |w| w.state == SessionState::Ready).await;
+    assert!(window.answers()[0].starts_with("job_declined") && !home.project().join("declined").exists());
+    assert_eq!(job(&window).unwrap().1, Progress::Declined);
+
+    window.say(&session, "tool start_job echo made; exit 3").await;
+    decide(&mut window, &session, true).await;
+    window.until("the job", |w| w.state == SessionState::Ready && job(w).is_some_and(|j| j.1 == Progress::Failed)).await;
+    let (id, _, output) = job(&window).unwrap();
+    assert_eq!(output, "made\n");
+    window.say(&session, &format!("tool wait_for_job {id}")).await;
+    window.until("the answer", |w| w.state == SessionState::Ready && w.answers().len() == 3).await;
+    assert!(window.answers()[2].contains(r#""state":"finished","exit_code":3"#), "{}", window.answers()[2]);
+
+    // The background command shows that everything in the group ends.
+    window.say(&session, &format!("tool start_job {nap} & wait")).await;
+    decide(&mut window, &session, true).await;
+    window.until("the end", |w| w.state == SessionState::Ready && job(w).is_some_and(|j| j.1 == Progress::Running)).await;
+    while !running(&nap) {
+        sleep(Duration::from_millis(20)).await;
+    }
+    window.ask(Request::StopJob { session, job: job(&window).unwrap().0 }).await;
+    window.until("the stop", |w| job(w).is_some_and(|j| j.1 == Progress::Failed)).await;
+    assert!(!running(&nap));
+}
+
+#[tokio::test]
+async fn a_job_survives_a_handoff_and_the_end_of_the_core() {
+    let mut home = Home::new();
+    home.start();
+    let mut window = home.window().await;
+    let accounts = with_accounts(&home, &window, &[(Tool::Codex, ".codex"), (Tool::Codex, ".codex-2")]).await;
+    let project = home.open(&window).await;
+    let session = begin_on(&mut window, &project, &accounts[0], ApprovalMode::ToolSettings).await;
+    window.say(&session, "tool start_job echo run >> starts; while [ ! -e go ]; do sleep 0.05; done; echo end").await;
+    decide(&mut window, &session, true).await;
+    window.until("the end", |w| w.state == SessionState::Ready).await;
+    let Response::Sessions { sessions } = window.ask(Request::ListActive).await else { panic!() };
+    assert_eq!(sessions.len(), 1, "closing the window has to mention the job");
+    window.ask(Request::HandOff { session: session.clone(), account: accounts[1].clone() }).await;
+    window.until("the handoff", |w| w.state == SessionState::Ready && handoff(w).is_some_and(|h| h.2 == Progress::Completed)).await;
+    let found = handoff(&window).unwrap().3;
+    assert!(found.contains(r#""state":"running""#) && found.contains("job_not_allowed"), "{found}");
+    assert!(window.leftovers.is_empty(), "a job is no leftover command");
+    assert_eq!(job(&window).unwrap().1, Progress::Running);
+
+    home.kill();
+    home.start();
+    let mut window = home.window().await;
+    let project = home.open(&window).await;
+    window.attach(&project, &session, None).await;
+    window.until("the running job", |w| job(w).is_some_and(|j| j.1 == Progress::Running)).await;
+    std::fs::write(home.project().join("go"), "").unwrap();
+    window.until("the end of the job", |w| job(w).is_some_and(|j| j.1 == Progress::Completed && j.2 == "end\n")).await;
+    assert_eq!(std::fs::read_to_string(home.project().join("starts")).unwrap(), "run\n");
 }
 
 // --- Leaving for a newer version ---

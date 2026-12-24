@@ -49,6 +49,13 @@ pub enum Body {
         code: String,
         detail: String,
     },
+    /// The task moves to another account. detail is what the new agent found.
+    Handoff {
+        from: String,
+        to: String,
+        progress: Progress,
+        detail: String,
+    },
 }
 
 /// Whether the AI tool received a message.
@@ -122,7 +129,9 @@ impl Body {
             Body::Agent { finished: f @ false, .. } => *f = true,
             // Nobody allowed it, so it certainly did not run.
             Body::Command { progress: p @ Progress::Waiting, .. } | Body::Files { progress: p @ Progress::Waiting, .. } => *p = Progress::Declined,
-            Body::Command { progress: p @ Progress::Running, .. } | Body::Files { progress: p @ Progress::Running, .. } => *p = Progress::Unknown,
+            Body::Command { progress: p @ Progress::Running, .. }
+            | Body::Files { progress: p @ Progress::Running, .. }
+            | Body::Handoff { progress: p @ Progress::Running, .. } => *p = Progress::Unknown,
             Body::Approval(Approval { decision: d @ None, .. }) => *d = Some(Decision::Expired),
             _ => return false,
         }

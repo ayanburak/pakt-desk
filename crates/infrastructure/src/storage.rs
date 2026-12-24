@@ -10,8 +10,8 @@
 // them in its history and a second copy would double the space.
 
 use application::Failure;
-use application::contracts::{Draft, DraftStore, ProjectStore, SessionStore};
-use domain::{Body, Entry, EntryId, Project, ProjectId, Session, SessionId};
+use application::contracts::{AccountStore, CheckpointStore, Draft, DraftStore, ProjectStore, SessionStore};
+use domain::{Account, AccountId, Body, Checkpoint, Entry, EntryId, Project, ProjectId, Session, SessionId};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -20,9 +20,15 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 // Each text raises the version by one. A released text never changes, a new one is added.
-const APPLICATION: &[&str] = &["CREATE TABLE projects (
+const APPLICATION: &[&str] = &[
+    "CREATE TABLE projects (
     id TEXT PRIMARY KEY, path TEXT NOT NULL UNIQUE, name TEXT NOT NULL, opened TEXT NOT NULL
-) STRICT;"];
+) STRICT;",
+    "CREATE TABLE accounts (
+    id TEXT PRIMARY KEY, tool TEXT NOT NULL, home TEXT NOT NULL, name TEXT NOT NULL, linked INTEGER NOT NULL,
+    place INTEGER NOT NULL, UNIQUE(tool, home)
+) STRICT;",
+];
 const PROJECT: &[&str] = &[
     "CREATE TABLE sessions (
     id TEXT PRIMARY KEY, source TEXT, title TEXT NOT NULL, state TEXT NOT NULL, approvals TEXT NOT NULL,
@@ -37,6 +43,10 @@ CREATE INDEX entries_session ON entries(session, seq);",
 ALTER TABLE sessions ADD COLUMN origin TEXT;
 CREATE TABLE drafts (path TEXT PRIMARY KEY, base TEXT, text TEXT NOT NULL, saved TEXT NOT NULL) STRICT;",
     "ALTER TABLE sessions ADD COLUMN tool TEXT NOT NULL DEFAULT 'codex';",
+    "ALTER TABLE sessions ADD COLUMN account TEXT;",
+    "ALTER TABLE sessions ADD COLUMN policy TEXT NOT NULL DEFAULT '{\"when\":\"ask\"}';
+ALTER TABLE sessions ADD COLUMN past TEXT NOT NULL DEFAULT '[]';
+CREATE TABLE checkpoints (session TEXT PRIMARY KEY REFERENCES sessions(id), body TEXT NOT NULL, saved TEXT NOT NULL) STRICT;",
 ];
 // Times are stored in UTC.
 const NOW: &str = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')";
@@ -134,6 +144,37 @@ impl ProjectStore for Storage {
     }
 }
 
+// --- Accounts ---
+
+impl AccountStore for Storage {
+    fn accounts(&self) -> Result<Vec<Account>, Failure> {
+        let db = self.application.lock().unwrap();
+        let mut query = db.prepare("SELECT id, tool, home, name, linked FROM accounts ORDER BY place, id").map_err(failed)?;
+        let rows = query.query_map([], |r| Ok((r.get(0)?, r.get::<_, String>(1)?, r.get(2)?, r.get(3)?, r.get(4)?))).map_err(failed)?;
+        rows.map(|row| {
+            let (id, tool, home, name, linked) = row.map_err(failed)?;
+            Ok(Account { id: AccountId(id), tool: serde_json::from_value(tool.into()).map_err(failed)?, home, name, linked })
+        })
+        .collect()
+    }
+
+    fn save_account(&self, account: &Account) -> Result<(), Failure> {
+        let text = "INSERT INTO accounts VALUES (?1, ?2, ?3, ?4, ?5, (SELECT COALESCE(MAX(place), 0) + 1 FROM accounts)) ON CONFLICT(id) DO UPDATE SET name = ?4, linked = ?5";
+        let tool = word("tool", &json!({ "tool": account.tool }));
+        let db = self.application.lock().unwrap();
+        db.execute(text, params![account.id.0, tool, account.home, account.name, account.linked]).map(drop).map_err(failed)
+    }
+
+    fn arrange(&self, order: &[AccountId]) -> Result<(), Failure> {
+        let mut db = self.application.lock().unwrap();
+        let change = db.transaction().map_err(failed)?;
+        for (place, id) in order.iter().enumerate() {
+            change.execute("UPDATE accounts SET place = ?1 WHERE id = ?2", params![place as i64, id.0]).map_err(failed)?;
+        }
+        change.commit().map_err(failed)
+    }
+}
+
 // --- Sessions ---
 
 // A plain variant is stored as its name.
@@ -145,24 +186,30 @@ impl SessionStore for Storage {
     fn sessions(&self, project: &ProjectId) -> Result<Vec<Session>, Failure> {
         let shared = self.project(project)?;
         let db = shared.lock().unwrap();
-        let mut query = db.prepare("SELECT id, source, title, state, approvals, kind, origin, tool FROM sessions ORDER BY used DESC").map_err(failed)?;
+        let mut query = db
+            .prepare("SELECT id, source, title, state, approvals, kind, origin, tool, account, policy, past FROM sessions ORDER BY used DESC")
+            .map_err(failed)?;
         let rows = query
             .query_map([], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get::<_, String>(3)?, r.get::<_, String>(4)?, r.get::<_, String>(5)?, r.get(6)?, r.get::<_, String>(7)?))
+                let words = (r.get::<_, String>(3)?, r.get::<_, String>(4)?, r.get::<_, String>(5)?, r.get::<_, String>(7)?);
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, words, r.get(6)?, r.get::<_, Option<String>>(8)?, (r.get::<_, String>(9)?, r.get::<_, String>(10)?)))
             })
             .map_err(failed)?;
         rows.map(|row| {
-            let (id, source, title, state, approvals, kind, origin, tool) = row.map_err(failed)?;
+            let (id, source, title, (state, approvals, kind, tool), origin, account, (policy, past)) = row.map_err(failed)?;
             Ok(Session {
                 id: SessionId(id),
                 project: project.clone(),
                 tool: serde_json::from_value(tool.into()).map_err(failed)?,
+                account: account.map(AccountId),
                 source,
                 title,
                 state: serde_json::from_value(state.into()).map_err(failed)?,
                 approvals: serde_json::from_value(approvals.into()).map_err(failed)?,
                 kind: serde_json::from_value(kind.into()).map_err(failed)?,
                 origin,
+                policy: serde_json::from_str(&policy).map_err(failed)?,
+                past: serde_json::from_str(&past).map_err(failed)?,
             })
         })
         .collect()
@@ -171,7 +218,7 @@ impl SessionStore for Storage {
     fn save_session(&self, session: &Session) -> Result<(), Failure> {
         let words = json!({ "state": session.state, "approvals": session.approvals, "kind": session.kind, "tool": session.tool });
         let text = format!(
-            "INSERT INTO sessions (id, source, title, state, approvals, kind, origin, tool, created, used) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, {NOW}, {NOW}) ON CONFLICT(id) DO UPDATE SET source = ?2, title = ?3, state = ?4, used = {NOW}"
+            "INSERT INTO sessions (id, source, title, state, approvals, kind, origin, tool, account, policy, past, created, used) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, {NOW}, {NOW}) ON CONFLICT(id) DO UPDATE SET source = ?2, title = ?3, state = ?4, tool = ?8, account = ?9, policy = ?10, past = ?11, used = {NOW}"
         );
         let shared = self.project(&session.project)?;
         let db = shared.lock().unwrap();
@@ -185,7 +232,10 @@ impl SessionStore for Storage {
                 word("approvals", &words),
                 word("kind", &words),
                 session.origin,
-                word("tool", &words)
+                word("tool", &words),
+                session.account.as_ref().map(|a| &a.0),
+                serde_json::to_string(&session.policy).map_err(failed)?,
+                serde_json::to_string(&session.past).map_err(failed)?
             ],
         )
         .map(drop)
@@ -221,6 +271,22 @@ impl SessionStore for Storage {
     }
 }
 
+impl CheckpointStore for Storage {
+    fn checkpoint(&self, session: &Session) -> Result<Option<Checkpoint>, Failure> {
+        let shared = self.project(&session.project)?;
+        let db = shared.lock().unwrap();
+        let body: Option<String> = db.query_row("SELECT body FROM checkpoints WHERE session = ?1", [&session.id.0], |r| r.get(0)).optional().map_err(failed)?;
+        body.map(|b| serde_json::from_str(&b).map_err(failed)).transpose()
+    }
+
+    fn save_checkpoint(&self, session: &Session, checkpoint: &Checkpoint) -> Result<(), Failure> {
+        let text = format!("INSERT INTO checkpoints VALUES (?1, ?2, {NOW}) ON CONFLICT(session) DO UPDATE SET body = ?2, saved = {NOW}");
+        let body = serde_json::to_string(checkpoint).map_err(failed)?;
+        let shared = self.project(&session.project)?;
+        shared.lock().unwrap().execute(&text, params![session.id.0, body]).map(drop).map_err(failed)
+    }
+}
+
 // --- Drafts ---
 
 impl DraftStore for Storage {
@@ -252,19 +318,22 @@ impl DraftStore for Storage {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use domain::{ApprovalMode, Delivery, SessionKind, SessionState, Tool};
+    use domain::{AccountOrder, ApprovalMode, Delivery, Leg, QuotaPolicy, SessionKind, SessionState, Tool};
 
     fn session() -> Session {
         Session {
             id: SessionId("s".into()),
             project: ProjectId("p".into()),
             tool: Tool::Claude,
+            account: Some(AccountId("a".into())),
             source: None,
             title: "Merhaba".into(),
             state: SessionState::AwaitingApproval,
             approvals: ApprovalMode::AskFirst,
             kind: SessionKind::Question,
             origin: Some("docs/a.md".into()),
+            policy: QuotaPolicy::HandOff { order: AccountOrder::Listed, other_tools: true },
+            past: vec![Leg { tool: Tool::Codex, account: None, source: "x".into() }],
         }
     }
 
@@ -285,6 +354,21 @@ mod tests {
         let read = store.entries(&session()).unwrap();
         assert_eq!(read[0], first);
         assert_eq!(read[1].body, Body::Agent { text: None, finished: true }, "answers stay with the tool");
+    }
+
+    #[test]
+    fn accounts_keep_the_order_of_the_user() {
+        let folder = tempfile::tempdir().unwrap();
+        let store = Storage::open(folder.path()).unwrap();
+        let account = |id: &str| Account { id: AccountId(id.into()), tool: Tool::Codex, home: format!("/{id}"), name: id.into(), linked: true };
+        for id in ["b", "a", "c"] {
+            store.save_account(&account(id)).unwrap();
+        }
+        store.arrange(&["c", "b", "a"].map(|id| AccountId(id.into()))).unwrap();
+        store.save_account(&Account { linked: false, ..account("b") }).unwrap();
+        store.save_account(&account("d")).unwrap();
+        let read = store.accounts().unwrap();
+        assert_eq!(read.iter().map(|a| (a.id.0.as_str(), a.linked)).collect::<Vec<_>>(), [("c", true), ("b", false), ("a", true), ("d", true)]);
     }
 
     // The first release text is applied alone, the way an existing installation has it.

@@ -102,12 +102,14 @@ export function Workspace({ project, listen, onClose }: { project: Project; list
     else if (goal.to === "browser") openAddress(goal.address).catch((problem) => setLinkError(toError(problem)));
     else setLinkError({ code: "link_unsupported", detail: target, retry: false });
   };
-  // A side question uses the tool of the lead conversation, whose account the user already chose.
+  // A side question uses the account of the lead conversation, which the user already chose.
   const lead = leads.find((session) => session.id === chosen) ?? leads[0];
-  const askedTool = list.find((session) => session.id === aside?.session)?.tool ?? lead?.tool ?? "codex";
+  const asked = list.find((session) => session.id === aside?.session) ?? lead;
+  const askedTool = asked?.tool ?? "codex";
   const askAside = async (question: string) => {
     const session = await start({
       tool: askedTool,
+      account: asked?.account ?? null,
       approvals: "ask_first",
       kind: "question",
       origin: aside?.quote?.path ?? null,
@@ -231,6 +233,7 @@ export function Workspace({ project, listen, onClose }: { project: Project; list
                   key={model.session}
                   model={model}
                   act={act}
+                  about={list.find((session) => session.id === model.session)}
                   quote={quote}
                   onQuoteUsed={() => setQuote(null)}
                 />
@@ -240,9 +243,10 @@ export function Workspace({ project, listen, onClose }: { project: Project; list
                     {quote && <p className="problem">{text("quote.none")}</p>}
                     <StartSession
                       first={leads.length === 0}
-                      onStart={async (tool, askFirst) => {
+                      onStart={async (account, askFirst) => {
                         const session = await start({
-                          tool,
+                          tool: account.tool,
+                          account: account.id,
                           approvals: askFirst ? "ask_first" : "tool_settings",
                           kind: "lead",
                           origin: null,

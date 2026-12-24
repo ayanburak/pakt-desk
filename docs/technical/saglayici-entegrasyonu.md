@@ -58,6 +58,36 @@ A command that clears its environment loses the tag. Codex starts its MCP server
 
 Read-only access still lets Codex read files if it ignores the instruction. The application cannot prevent this. Codex also loads the user's own global instructions and MCP servers for a side question.
 
+## Accounts and limits
+
+An account is a settings folder of a tool. Codex takes it from `CODEX_HOME` and Claude Code from `CLAUDE_CONFIG_DIR`. Discovery looks directly below the home folder for the usual folder of each tool and for folders with a suffix, such as `.codex-2`. It checks which files exist and reads none of them. Antigravity has one sign-in for the whole computer.
+
+Limits come from the tools themselves without starting a model. Codex answers `account/rateLimits/read` and Claude Code answers the undocumented control request `get_usage`. Both report the five-hour and weekly windows. Antigravity reports nothing through its interface, so its limits are shown as unknown. An answer is kept for one minute. Reading five real accounts at the same time took two seconds on 2026-12-23.
+
+## Changing accounts
+
+The incoming agent receives the messages of the user, the last answer, the outcome of each command, the changed files and the running commands. It checks them without the right to change anything. Codex runs in its read-only sandbox and Claude Code gets only the tools that read, search and list files. Antigravity enforces no such limit, so it cannot take over a task. The check succeeds only when the answer ends with an agreed line.
+
+A conversation that changed accounts keeps a list of its earlier parts. Each part is still read from the history of its own account. When commands of the previous agent still run, its process stays until they end, because closing it could end them.
+
+Codex stores the permissions of a conversation with it, so a conversation that began with the read-only check would stay read-only. The adapter asks Codex for the permissions that really apply and sends them with every message after a transfer.
+
+A waiting session asks for the limits again when they should start over and then continues by itself. It keeps the core running without a window. After a restart of the computer it goes on once its project is opened.
+
+## Long jobs
+
+An agent reaches the jobs of its session through the tools `start_job`, `list_jobs`, `wait_for_job` and `stop_job`. The bridge is configured only for the sessions of this application and never written into the settings of a tool. Each open agent has its own key, which ends together with it. During the check before a transfer the key only allows reading. Antigravity offers no such setting for one session, so it works without jobs.
+
+A job runs outside the sandbox of the tool. The user therefore approves every job in the conversation, even when the settings of the tool allow everything.
+
+Each job is watched by a small process of its own that writes down the output and the exit code. The job goes on when the agent, the window or the core ends. It ends with the computer. A job without an exit code is reported as lost. Results are removed after thirty days.
+
+Nobody wakes an agent when a job ends. The agent waits with `wait_for_job`, or the user sends a message.
+
+## Live trials of a transfer
+
+On 2026-12-23 a job of 45 seconds was started, its agent stopped and the task handed over. Three pairs passed: Codex to Codex, Claude Code to Claude Code and Codex to Claude Code. The job ran once, the latest message arrived unchanged and the new agent finished the task. The check took 6 to 21 seconds. The first run between two Codex accounts revealed the stored permissions described above. A really exhausted limit has not been observed yet.
+
 ## Provider rules reviewed on 2026-12-22
 
 - [Anthropic](https://code.claude.com/docs/en/legal-and-compliance) allows users to sign in to the unmodified Claude Code binary. It prohibits third-party products from intermediating subscription credentials. How this applies to a local application launching the binary is not stated explicitly.

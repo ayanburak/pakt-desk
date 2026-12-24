@@ -999,3 +999,93 @@ textarea {
     background: var(--background);
   }
 }
+
+.account {
+  display: grid;
+  grid-template-columns: 16px 1fr auto;
+  align-items: center;
+  gap: 2px 10px;
+  padding: 8px 0;
+}
+
+.account > :last-child {
+  grid-column: 2 / -1;
+}
+
+.limits small {
+  display: grid;
+  grid-template-columns: 48px minmax(24px, 1fr) 40px 124px;
+  align-items: center;
+  gap: 8px;
+  white-space: nowrap;
+}
+
+.meter {
+  height: 4px;
+  border-radius: 2px;
+  background: var(--line);
+  overflow: hidden;
+}
+
+.meter span {
+  display: block;
+  height: 100%;
+  background: var(--soft);
+}
+
+.continuity {
+  display: flex;
+  flex-direction: column;
+  align-items: start;
+  gap: 8px;
+  max-height: 60vh;
+  overflow: auto;
+}
+
+.continuity fieldset {
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.continuity .more {
+  padding-left: 24px;
+}
+
+.continuity .account {
+  grid-template-columns: 1fr auto;
+  width: 100%;
+}
+
+.continuity .account > :last-child {
+  grid-column: 1 / -1;
+}
+
+.accounts {
+  margin: 0 0 12px;
+  padding: 0;
+  list-style: none;
+}
+
+.accounts li {
+  padding: 8px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.accounts li.row {
+  justify-content: space-between;
+}
+
+.accounts button {
+  flex: none;
+}
+
+input[type="text"] {
+  flex: 1;
+  padding: 6px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: none;
+  font: inherit;
+  color: inherit;
+}

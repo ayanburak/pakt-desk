@@ -6,8 +6,10 @@
  */
 
 import { type KeyboardEvent, useCallback, useState } from "react";
-import type { Request } from "../../shared/contract";
+import type { Request, Session } from "../../shared/contract";
 import { text } from "../../shared/text";
+import { Continuity } from "./continuity";
+import { StopJob } from "./entry";
 import { Messages } from "./messages";
 import type { Model } from "./model";
 import { Passage, type Quote, withQuote } from "./quote";
@@ -17,21 +19,26 @@ type Act = (request: Request) => Promise<boolean>;
 type Props = {
   model: Model;
   act: Act;
+  /** The session as it is listed. Without it the account stays as it is. */
+  about?: Session;
   /** A chosen passage that travels with the next message. */
   quote?: Quote | null;
   onQuoteUsed?: () => void;
 };
 
 /** Shows a session and lets the user talk to it. */
-export function Conversation({ model, act, quote = null, onQuoteUsed = () => {} }: Props) {
+export function Conversation({ model, act, about, quote = null, onQuoteUsed = () => {} }: Props) {
   const { session, state, tools, leftovers } = model;
   const onAnswer = useCallback(
     (entry: string, accept: boolean) => void act({ method: "answer", session, entry, accept }),
     [act, session],
   );
+  const onStopJob = useCallback((job: string) => void act({ method: "stop_job", session, job }), [act, session]);
   return (
     <section className="conversation">
-      <Messages entries={model.entries} onAnswer={onAnswer} />
+      <StopJob value={onStopJob}>
+        <Messages entries={model.entries} onAnswer={onAnswer} />
+      </StopJob>
       {leftovers.length > 0 && (
         <section className="request" aria-label={text("leftovers.title")} role="alert">
           <strong>{text("leftovers.title")}</strong>
@@ -51,6 +58,7 @@ export function Conversation({ model, act, quote = null, onQuoteUsed = () => {} 
             <span key={tool.name}>{text(tool.failed ? "tool.failed" : "tool.starting", { name: tool.name })}</span>
           ))}
         </div>
+        {about && <Continuity session={about} state={state} act={act} />}
         {state === "failed" ? (
           <button type="button" className="primary" onClick={() => void act({ method: "retry", session })}>
             {text("chat.retry")}
@@ -64,11 +72,11 @@ export function Conversation({ model, act, quote = null, onQuoteUsed = () => {} 
 }
 
 // The text stays in the field until the core has stored it.
-function Composer({ model: { session, state }, act, quote, onQuoteUsed }: Required<Props>) {
+function Composer({ model: { session, state }, act, quote, onQuoteUsed }: Required<Omit<Props, "about">>) {
   const [draft, setDraft] = useState("");
   const [stopping, setStopping] = useState(false);
-  const free = state === "ready" || state === "interrupted";
-  const busy = state === "working" || state === "awaiting_approval";
+  const free = state === "ready" || state === "interrupted" || state === "awaiting_quota";
+  const busy = state === "working" || state === "awaiting_approval" || state === "handing_off";
   if (!busy && stopping) setStopping(false);
 
   const send = async () => {

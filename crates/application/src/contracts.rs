@@ -8,7 +8,10 @@
 
 use crate::Failure;
 use async_trait::async_trait;
-use domain::{ApprovalMode, Decision, Entry, EntryId, Leftover, Operation, Progress, Project, ProjectId, Session, SessionId, SessionKind, Tool};
+use domain::{
+    Account, AccountId, ApprovalMode, Checkpoint, Decision, Entry, EntryId, Job, Leftover, Operation, Progress, Project, ProjectId, Session, SessionId,
+    SessionKind, Tool, Usage,
+};
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
@@ -35,6 +38,27 @@ pub trait SessionStore: Send + Sync {
     ///
     /// The answer text and command output stay in the history of the AI tool and are not stored.
     fn save_entry(&self, session: &Session, entry: &Entry) -> Result<(), Failure>;
+}
+
+/// Keeps the last known state of a task apart from the history of its tool.
+pub trait CheckpointStore: Send + Sync {
+    fn checkpoint(&self, session: &Session) -> Result<Option<Checkpoint>, Failure>;
+    fn save_checkpoint(&self, session: &Session, checkpoint: &Checkpoint) -> Result<(), Failure>;
+}
+
+/// Keeps the accounts the user added.
+pub trait AccountStore: Send + Sync {
+    /// Lists every account in the order of the user, also the removed ones.
+    fn accounts(&self) -> Result<Vec<Account>, Failure>;
+    /// A new account goes to the end of the order.
+    fn save_account(&self, account: &Account) -> Result<(), Failure>;
+    fn arrange(&self, order: &[AccountId]) -> Result<(), Failure>;
+}
+
+/// Finds the setups of AI tools on this computer. Nothing inside them is read.
+pub trait AccountFinder: Send + Sync {
+    /// Returns the settings folders and the tools they belong to.
+    fn find(&self) -> Vec<(Tool, String)>;
 }
 
 /// Keeps text the user has not saved yet.
@@ -108,14 +132,26 @@ pub struct Capabilities {
     pub closed_questions: bool,
 }
 
-/// Connects one AI tool to a session.
+/// Reports how much of an account is used up.
 #[async_trait]
-pub trait ProviderAdapter: CapabilityReader {
+pub trait UsageReader: Send + Sync {
+    /// Asks the tool without starting a model. Fails with usage_unsupported when it cannot tell.
+    async fn usage(&self, home: &str, folder: &str) -> Result<Usage, Failure>;
+}
+
+/// Connects one AI tool to a session.
+///
+/// home is the settings folder of the account. Without it the tool uses the one it finds itself.
+#[async_trait]
+pub trait ProviderAdapter: CapabilityReader + UsageReader {
     /// Starts the tool and opens a conversation, or continues the one named by source.
     async fn open(&self, request: OpenRequest) -> Result<Connection, Failure>;
 
     /// Reads a stored conversation without starting a model.
-    async fn history(&self, folder: &str, source: &str) -> Result<Vec<PastItem>, Failure>;
+    async fn history(&self, home: Option<&str>, folder: &str, source: &str) -> Result<Vec<PastItem>, Failure>;
+
+    /// Tells whether read-only access is enforced and not only a request to the model.
+    fn checks_safely(&self) -> bool;
 
     /// Tells whether a process belongs to the tool itself and is no command of the agent.
     fn is_helper(&self, process: &TaggedProcess) -> bool;
@@ -125,10 +161,35 @@ pub trait ProviderAdapter: CapabilityReader {
 #[derive(Debug, Clone)]
 pub struct OpenRequest {
     pub session: SessionId,
+    pub home: Option<String>,
     pub folder: String,
     pub source: Option<String>,
+    /// A free ID for a new conversation, for tools that let the caller choose it.
+    pub name: String,
     pub approvals: ApprovalMode,
     pub kind: SessionKind,
+    pub access: Access,
+    /// The conversation began with a read-only check, which the tool may have remembered.
+    pub checked: bool,
+    /// How the agent reaches the jobs of the core.
+    pub bridge: Option<Bridge>,
+}
+
+/// A program that offers the functions of the core to an agent over MCP.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Bridge {
+    pub program: String,
+    pub arguments: Vec<String>,
+    /// They carry a secret, so they never belong into a command line.
+    pub variables: Vec<(String, String)>,
+}
+
+/// What an agent may do in the project folder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Access {
+    /// The approvals of the session decide.
+    Normal,
+    ReadOnly,
 }
 
 /// An open conversation.
@@ -252,6 +313,10 @@ pub struct TaggedProcess {
     pub name: String,
     pub program: Option<String>,
     pub command: String,
+    /// It belongs to a job of the core.
+    pub job: bool,
+    /// The tool whose agent started it.
+    pub tool: Option<Tool>,
     /// Names of its environment variables. Values can be secret and are left out.
     pub variables: Vec<String>,
 }
@@ -265,6 +330,17 @@ pub trait ProcessHost: Send + Sync {
     fn tagged(&self, session: &SessionId) -> Vec<TaggedProcess>;
     /// Asks the processes to end and forces the ones that do not react.
     async fn terminate(&self, processes: &[Leftover]);
+}
+
+/// Runs long commands that outlive the agent and the core.
+pub trait JobHost: Send + Sync {
+    fn start(&self, session: &SessionId, id: &str, command: &str, folder: &str) -> Result<(), Failure>;
+    /// Lists the jobs of a session, the oldest first.
+    fn list(&self, session: &SessionId) -> Vec<Job>;
+    /// Lists the sessions with a running job.
+    fn running(&self) -> Vec<SessionId>;
+    /// Asks a job to end and returns at once.
+    fn stop(&self, session: &SessionId, id: &str);
 }
 
 // --- Repository ---

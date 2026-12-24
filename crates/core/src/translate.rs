@@ -42,6 +42,20 @@ pub fn tool(from: c::Tool) -> domain::Tool {
     }
 }
 
+pub fn policy(from: c::QuotaPolicy) -> domain::QuotaPolicy {
+    match from {
+        c::QuotaPolicy::Ask => domain::QuotaPolicy::Ask,
+        c::QuotaPolicy::Wait => domain::QuotaPolicy::Wait,
+        c::QuotaPolicy::HandOff { order, other_tools } => {
+            let order = match order {
+                c::AccountOrder::SoonestReset => domain::AccountOrder::SoonestReset,
+                c::AccountOrder::Listed => domain::AccountOrder::Listed,
+            };
+            domain::QuotaPolicy::HandOff { order, other_tools }
+        }
+    }
+}
+
 pub fn side(from: c::Side) -> application::contracts::Side {
     use application::contracts::Side;
     match from {
@@ -68,6 +82,52 @@ impl Out<c::Tool> for domain::Tool {
             Self::Claude => c::Tool::Claude,
             Self::Antigravity => c::Tool::Antigravity,
         }
+    }
+}
+
+impl Out<c::Job> for domain::Job {
+    fn out(self) -> c::Job {
+        let (state, exit_code) = match self.state {
+            domain::JobState::Running => (c::JobState::Running, None),
+            domain::JobState::Finished(code) => (c::JobState::Finished, Some(code)),
+            domain::JobState::Lost => (c::JobState::Lost, None),
+        };
+        c::Job { id: self.id, command: self.command, state, exit_code, output: self.output }
+    }
+}
+
+impl Out<c::QuotaPolicy> for domain::QuotaPolicy {
+    fn out(self) -> c::QuotaPolicy {
+        match self {
+            Self::Ask => c::QuotaPolicy::Ask,
+            Self::Wait => c::QuotaPolicy::Wait,
+            Self::HandOff { order, other_tools } => {
+                let order = match order {
+                    domain::AccountOrder::SoonestReset => c::AccountOrder::SoonestReset,
+                    domain::AccountOrder::Listed => c::AccountOrder::Listed,
+                };
+                c::QuotaPolicy::HandOff { order, other_tools }
+            }
+        }
+    }
+}
+
+impl Out<c::Account> for domain::Account {
+    fn out(self) -> c::Account {
+        c::Account { id: self.id.0, tool: self.tool.out(), name: self.name, home: self.home }
+    }
+}
+
+impl Out<c::Setup> for (domain::Tool, String) {
+    fn out(self) -> c::Setup {
+        c::Setup { tool: self.0.out(), home: self.1 }
+    }
+}
+
+impl Out<c::Usage> for domain::Usage {
+    fn out(self) -> c::Usage {
+        let windows = self.windows.into_iter().map(|w| c::UsageWindow { minutes: w.minutes, used: w.used, resets: w.resets }).collect();
+        c::Usage { plan: self.plan, windows }
     }
 }
 
@@ -157,7 +217,16 @@ impl Out<c::Project> for domain::Project {
 
 impl Out<c::Session> for domain::Session {
     fn out(self) -> c::Session {
-        c::Session { id: self.id.0, tool: self.tool.out(), title: self.title, state: self.state.out(), kind: self.kind.out(), origin: self.origin }
+        c::Session {
+            id: self.id.0,
+            tool: self.tool.out(),
+            account: self.account.map(|a| a.0),
+            title: self.title,
+            state: self.state.out(),
+            kind: self.kind.out(),
+            origin: self.origin,
+            policy: self.policy.out(),
+        }
     }
 }
 
@@ -175,7 +244,8 @@ impl Out<c::View> for application::View {
 
 impl Out<c::Entry> for domain::Entry {
     fn out(self) -> c::Entry {
-        c::Entry { id: self.id.0, body: self.body.out() }
+        let job = application::job_of(&self).map(Into::into);
+        c::Entry { id: self.id.0, body: self.body.out(), job }
     }
 }
 
@@ -189,6 +259,7 @@ impl Out<c::Body> for domain::Body {
             Self::Activity { label } => c::Body::Activity { label },
             Self::Approval(a) => c::Body::Approval { operation: a.operation.out(), reason: a.reason, decision: a.decision.map(out) },
             Self::Notice { code, detail } => c::Body::Notice { code, detail },
+            Self::Handoff { from, to, progress, detail } => c::Body::Handoff { from, to, progress: progress.out(), detail },
         }
     }
 }
@@ -228,6 +299,8 @@ impl Out<c::SessionState> for domain::SessionState {
             Self::Ready => c::SessionState::Ready,
             Self::Working => c::SessionState::Working,
             Self::AwaitingApproval => c::SessionState::AwaitingApproval,
+            Self::AwaitingQuota => c::SessionState::AwaitingQuota,
+            Self::HandingOff => c::SessionState::HandingOff,
             Self::Interrupted => c::SessionState::Interrupted,
             Self::Failed => c::SessionState::Failed,
             Self::Ended => c::SessionState::Ended,

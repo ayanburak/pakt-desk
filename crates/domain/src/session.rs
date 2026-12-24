@@ -3,7 +3,7 @@
 //!
 //! description: An agent session and the states it may move between.
 
-use crate::{ProjectId, SessionId};
+use crate::{AccountId, Leg, ProjectId, QuotaPolicy, SessionId};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
@@ -15,6 +15,8 @@ pub struct Session {
     pub id: SessionId,
     pub project: ProjectId,
     pub tool: Tool,
+    /// Missing when the tool runs with the setup it finds on its own.
+    pub account: Option<AccountId>,
     pub source: Option<String>,
     pub title: String,
     pub state: SessionState,
@@ -22,6 +24,16 @@ pub struct Session {
     pub kind: SessionKind,
     /// Document the session was started from.
     pub origin: Option<String>,
+    pub policy: QuotaPolicy,
+    /// Parts of the conversation other accounts hold, the oldest first.
+    pub past: Vec<Leg>,
+}
+
+impl Session {
+    /// Tells whether the session goes on without the user. It keeps the core alive.
+    pub fn is_busy(&self) -> bool {
+        self.state.is_active() || (self.state == SessionState::AwaitingQuota && self.policy != QuotaPolicy::Ask)
+    }
 }
 
 /// An AI tool the application can control.
@@ -59,6 +71,8 @@ pub enum SessionState {
     Ready,
     Working,
     AwaitingApproval,
+    AwaitingQuota,
+    HandingOff,
     Interrupted,
     Failed,
     Ended,
@@ -84,8 +98,10 @@ impl SessionState {
         let allowed = match self {
             Starting => matches!(to, Ready | Failed),
             Ready => matches!(to, Working | Ended),
-            Working => matches!(to, Ready | AwaitingApproval | Interrupted | Failed),
+            Working => matches!(to, Ready | AwaitingApproval | AwaitingQuota | HandingOff | Interrupted | Failed),
             AwaitingApproval => matches!(to, Working | Interrupted | Failed),
+            AwaitingQuota => matches!(to, Working | HandingOff | Ended),
+            HandingOff => matches!(to, Working | Interrupted),
             Interrupted => matches!(to, Working | Ended),
             Failed => matches!(to, Starting | Ended),
             Ended => false,
@@ -95,14 +111,14 @@ impl SessionState {
 
     /// Tells whether work is in progress that must survive a closed window.
     pub fn is_active(self) -> bool {
-        matches!(self, SessionState::Starting | SessionState::Working | SessionState::AwaitingApproval)
+        matches!(self, SessionState::Starting | SessionState::Working | SessionState::AwaitingApproval | SessionState::HandingOff)
     }
 
     /// Gives the state a stored session has after the core that ran it disappeared.
     pub fn after_crash(self) -> SessionState {
         match self {
             SessionState::Starting => SessionState::Failed,
-            SessionState::Working | SessionState::AwaitingApproval => SessionState::Interrupted,
+            SessionState::Working | SessionState::AwaitingApproval | SessionState::HandingOff => SessionState::Interrupted,
             other => other,
         }
     }
@@ -114,7 +130,7 @@ mod tests {
 
     #[test]
     fn an_ended_session_stays_ended() {
-        for to in [Starting, Ready, Working, AwaitingApproval, Interrupted, Failed] {
+        for to in [Starting, Ready, Working, AwaitingApproval, AwaitingQuota, HandingOff, Interrupted, Failed] {
             assert!(Ended.advance(to).is_err());
         }
     }
@@ -134,7 +150,7 @@ mod tests {
 
     #[test]
     fn a_crash_never_leaves_a_session_active() {
-        for state in [Starting, Ready, Working, AwaitingApproval, Interrupted, Failed, Ended] {
+        for state in [Starting, Ready, Working, AwaitingApproval, AwaitingQuota, HandingOff, Interrupted, Failed, Ended] {
             assert!(!state.after_crash().is_active());
         }
     }

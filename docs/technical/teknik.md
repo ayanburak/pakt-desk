@@ -97,6 +97,10 @@ The figures move by about 20 MB between runs because the engine frees memory at 
 
 `tools/measure.py` ran the package five times. It opened in 0.42 to 0.47 seconds and used 202 to 203 MB at the trust question, with 0.12 percent idle processor use and a package of 5.6 MB. In headless Chromium against the real core, a project with 10,000 files was listed after 0.46 seconds, a change between two tabs took 68 ms in the median and 83 ms at the 95th percentile, and the Git view with 10,000 new files appeared after 0.93 seconds.
 
+## Continuity measurement
+
+`tools/measure.py` ran the M4 package five times on 2026-12-23. It opened in 0.42 to 0.53 seconds and used 202 to 203 MB at the trust question, with 0.02 percent idle processor use and a package of 6.0 MB. An earlier run on the same date had shown 159 MB. The version before M4 was therefore built again and both windows were measured in turn, four times each. It used 198 MB and M4 used 201 to 202 MB, so M4 itself adds about 4 MB. The rest comes from the state of the computer. The memory is counted as a share, so one likely cause is another program that uses the same web engine, which was not checked.
+
 ## Required validation
 
 Repeat the measurements with a long conversation in the product, a terminal and a project index.

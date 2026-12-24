@@ -37,4 +37,4 @@ tools/                checks, measurements and release scripts
 docs/                 project documentation
 ```
 
-The walking skeleton created every directory except `crates/command/`. Create each directory when its first real file is ready. `tools/check.py` enforces the dependency and import rules. Experiments and tools stay outside release packages.
+`crates/command/` holds the MCP bridge so far. It is a library, and `desk-core bridge` runs it, which keeps the package at two programs. Create each directory when its first real file is ready. `tools/check.py` enforces the dependency and import rules. Experiments and tools stay outside release packages.

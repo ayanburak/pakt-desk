@@ -1,6 +1,9 @@
 //! file: crates/core/src/main.rs
 //! importable: no
 //!
+//! Started with the word job and a folder it only looks after one long command. With the word bridge
+//! it offers those jobs to an agent.
+//!
 //! A client starts it when no core answers. It leaves on its own once nobody needs it.
 //! DESK_CODEX, DESK_CLAUDE and DESK_ANTIGRAVITY replace the program of a tool,
 //! which tests use to run a stand-in.
@@ -10,11 +13,11 @@
 mod server;
 mod translate;
 
-use application::contracts::Adapters;
-use application::{Documents, Git, Sessions, Workspace};
+use application::contracts::{Adapters, Bridge};
+use application::{Accounts, Documents, Git, Outside, Sessions, Workspace};
 use client::Locations;
 use domain::Tool;
-use infrastructure::{Antigravity, Claude, Codex, InstalledGit, LinuxProcesses, LocalFiles, Storage};
+use infrastructure::{Antigravity, Claude, Codex, InstalledGit, LinuxProcesses, LocalAccounts, LocalFiles, LocalJobs, Storage};
 use std::collections::HashMap;
 use std::error::Error;
 use std::fs::{self, DirBuilder, File, OpenOptions, Permissions, TryLockError};
@@ -26,6 +29,22 @@ use tracing_subscriber::EnvFilter;
 const LOG_LIMIT: u64 = 5 * 1024 * 1024;
 
 fn main() -> Result<(), Box<dyn Error>> {
+    let small = || tokio::runtime::Builder::new_current_thread().enable_all().build();
+    let words: Vec<_> = std::env::args_os().skip(1).collect();
+    match words.first().and_then(|word| word.to_str()) {
+        Some("job") => {
+            let _ = rustix::process::setsid();
+            return Ok(small()?.block_on(infrastructure::supervise(Path::new(words.get(1).ok_or("no folder")?)))?);
+        }
+        // The standard input is read by a thread that only ends with its next line.
+        Some("bridge") => {
+            let runtime = small()?;
+            runtime.block_on(command::bridge())?;
+            runtime.shutdown_background();
+            return Ok(());
+        }
+        _ => {}
+    }
     // A terminal that closes sends a signal to its group. The core leaves that group first.
     let _ = rustix::process::setsid();
     let places = Locations::from_env()?;
@@ -55,10 +74,22 @@ async fn run(places: Locations) -> Result<(), Box<dyn Error>> {
     ]);
     let workspace = Arc::new(Workspace::new(storage.clone()));
     let aside = places.aside().display().to_string();
-    let sessions = Arc::new(Sessions::new(workspace.clone(), storage.clone(), adapters, Arc::new(LinuxProcesses), aside));
+    let home = std::env::var_os("HOME").map(Into::into).unwrap_or_default();
+    let accounts = Arc::new(Accounts::new(storage.clone(), Arc::new(LocalAccounts { home }), adapters.clone(), aside.clone()));
+    // Read once, an update replaces the file while this process runs.
+    let own = std::env::current_exe()?;
+    let bridge = places.runtime.parent().map(|runtime| Bridge {
+        program: own.display().to_string(),
+        arguments: vec!["bridge".into()],
+        variables: vec![("XDG_RUNTIME_DIR".into(), runtime.display().to_string())],
+    });
+    let jobs = Arc::new(LocalJobs::new(places.state.join("jobs"), own));
+    let (store, checkpoints, processes) = (storage.clone(), storage.clone(), Arc::new(LinuxProcesses));
+    let outside = Outside { store, checkpoints, adapters, accounts: accounts.clone(), processes, jobs, bridge };
+    let sessions = Arc::new(Sessions::new(workspace.clone(), outside, aside));
     let documents = Documents::new(workspace.clone(), Arc::new(LocalFiles), storage);
     let git = Git::new(workspace.clone(), Arc::new(InstalledGit));
-    server::serve(&places.socket(), workspace, sessions, documents, git).await
+    server::serve(&places.socket(), workspace, sessions, accounts, documents, git).await
 }
 
 // Only the user may look inside, the folders hold conversations and the control socket. The web

@@ -10,22 +10,35 @@
 // NOTE: Storage calls block for a short time. They write a few small rows to a local file, which
 // takes less than handing the work to another thread.
 
-use crate::contracts::{Adapters, AgentEvent, AgentLink, Connection, OpenRequest, PastItem, ProcessHost, ProviderAdapter, SessionStore, TurnEnd};
+use crate::contracts::{
+    Access, Adapters, AgentEvent, AgentLink, CheckpointStore, Connection, JobHost, OpenRequest, PastItem, ProcessHost, ProviderAdapter, SessionStore, TurnEnd,
+};
+use crate::handoff::{self, Handed, TAKE_OVER, Target, Transfer};
+use crate::jobs::{self, Keys, Pass, job_of};
 use crate::timeline::{Attached, Change, Cursor, Timeline, View};
-use crate::{Failure, new_id};
-use domain::{Approval, Body, Decision, Delivery, Entry, EntryId, Leftover, Progress, Session, SessionState, Tool};
+use crate::{Accounts, Failure, new_id};
+use domain::{
+    AccountId, Approval, Body, Checkpoint, Decision, Delivery, Entry, EntryId, Job, JobState, Leftover, Leg, Operation, Progress, QuotaPolicy, Session,
+    SessionKind, SessionState, Tool,
+};
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 use tokio::sync::mpsc::{Receiver, Sender, WeakSender, channel};
 use tokio::sync::{oneshot, watch};
+use tokio::task::AbortHandle;
 use tokio::time::{Instant, sleep, sleep_until};
 
 // A tool that ignores a stop request for this long is ended by force.
 const STOP_LIMIT: Duration = Duration::from_secs(10);
 // Commands get a moment to end on their own before they count as left over.
 const SETTLE: Duration = Duration::from_millis(1500);
+const LOOK: Duration = Duration::from_secs(1);
 const TITLE: usize = 60;
+// A sleeping computer stops the timer, so the clock on the wall is read again after each step.
+const NAP: Duration = Duration::from_secs(60);
+// Used when the tool does not know when its limit starts over, or contradicts the failed turn.
+const BLIND: i64 = 15 * 60;
 
 type Reply<T> = oneshot::Sender<T>;
 type Outcome = Result<(), Failure>;
@@ -33,13 +46,22 @@ type Outcome = Result<(), Failure>;
 /// What a session needs from outside.
 pub(crate) struct Tools {
     pub store: Arc<dyn SessionStore>,
+    pub checkpoints: Arc<dyn CheckpointStore>,
     pub adapters: Adapters,
+    pub accounts: Arc<Accounts>,
     pub processes: Arc<dyn ProcessHost>,
+    pub jobs: Arc<dyn JobHost>,
+    pub keys: Arc<Keys>,
 }
 
 impl Tools {
     pub fn adapter(&self, tool: Tool) -> Result<Arc<dyn ProviderAdapter>, Failure> {
         self.adapters.get(&tool).cloned().ok_or_else(|| Failure::safe("agent_not_started", "this tool is not supported"))
+    }
+
+    // Read again each time, the user may have changed the account meanwhile.
+    fn home(&self, account: Option<&AccountId>) -> Result<Option<String>, Failure> {
+        account.map(|id| self.accounts.get(id).map(|a| a.home)).transpose()
     }
 }
 
@@ -51,21 +73,37 @@ pub(crate) enum Order {
     Terminate(Reply<Outcome>),
     Retry(Reply<Outcome>),
     End(Reply<Outcome>),
+    Policy(QuotaPolicy, Reply<Outcome>),
+    HandOff(AccountId, Reply<Outcome>),
+    /// An agent wants to start a job. The answer is the ID of the job.
+    StartJob(String, Reply<Result<String, Failure>>),
     /// Nobody watches, an idle agent may leave.
     Rest,
     // The rest comes from work the session started itself.
     Opened(Result<Connection, Failure>),
     Acknowledged(EntryId, Outcome),
-    Past(Result<Vec<PastItem>, Failure>),
+    Past((Vec<PastItem>, Option<Failure>)),
     Scan,
     Found(Vec<Leftover>),
     Checked(Outcome),
+    /// This account checks the task now.
+    Passing(String),
+    Handed(Result<Handed, Failure>),
+    /// The limit has started over.
+    Renewed,
+    JobEnded(String, Option<Job>),
+}
+
+// A transfer in progress. The state from before returns when it fails.
+struct Passage {
+    entry: EntryId,
+    before: SessionState,
 }
 
 // A question of the tool together with the step that waits for its answer.
-struct Request {
-    id: String,
-    item: Option<String>,
+enum Request {
+    Tool { id: String, item: Option<String> },
+    Job { id: String, command: String, reply: Reply<Result<String, Failure>> },
 }
 
 /// The outside end of a running session.
@@ -81,12 +119,17 @@ struct Runner {
     line: Timeline,
     inbox: WeakSender<Order>,
     link: Option<Arc<dyn AgentLink>>,
+    // Opens the jobs to the agent as long as it is connected.
+    pass: Option<Pass>,
     events: Option<Receiver<AgentEvent>>,
     // A message that waits until its agent has started.
     queued: Option<(EntryId, String)>,
     requests: HashMap<EntryId, Request>,
     stop_by: Option<Instant>,
     scan_due: bool,
+    // The wait for a limit or the check of another agent.
+    pending: Option<AbortHandle>,
+    passage: Option<Passage>,
 }
 
 /// Starts a new session together with its agent. A first message leaves as soon as the agent is ready.
@@ -111,19 +154,18 @@ pub(crate) fn restore(tools: Arc<Tools>, folder: String, mut session: Session) -
         }
     }
     // Without a message the tool has nothing to remember.
-    let source = session.source.clone().filter(|_| !entries.is_empty());
-    let tool = session.tool;
-    let (handle, runner, orders) = build(tools, folder, session, entries);
-    if let Some(source) = source {
+    let now = session.source.clone().map(|source| Leg { tool: session.tool, account: session.account.clone(), source });
+    let legs: Vec<Leg> = session.past.iter().cloned().chain(now).filter(|_| !entries.is_empty()).collect();
+    let (handle, mut runner, orders) = build(tools, folder, session, entries);
+    if !legs.is_empty() {
         let (tools, folder) = (runner.tools.clone(), runner.folder.clone());
-        runner.later(async move {
-            Order::Past(match tools.adapter(tool) {
-                Ok(adapter) => adapter.history(&folder, &source).await,
-                Err(failure) => Err(failure),
-            })
-        });
+        runner.later(async move { Order::Past(histories(&tools, &folder, legs).await) });
     }
+    runner.recall_jobs();
     runner.scan();
+    if runner.session.borrow().is_busy() {
+        runner.wait();
+    }
     tokio::spawn(runner.run(orders));
     Ok(handle)
 }
@@ -139,11 +181,14 @@ fn build(tools: Arc<Tools>, folder: String, session: Session, entries: Vec<Entry
         line,
         inbox: tx.downgrade(),
         link: None,
+        pass: None,
         events: None,
         queued: None,
         requests: HashMap::new(),
         stop_by: None,
         scan_due: false,
+        pending: None,
+        passage: None,
     };
     (Handle { orders: tx, session: seen }, runner, orders)
 }
@@ -161,6 +206,7 @@ impl Runner {
                 () = until(self.stop_by) => self.force_stop(),
             }
         }
+        self.halt();
     }
 
     // Runs slow work beside the session and brings its result back as an order.
@@ -186,32 +232,46 @@ impl Runner {
             Order::Terminate(reply) => drop(reply.send(self.terminate())),
             Order::Retry(reply) => drop(reply.send(self.retry())),
             Order::End(reply) => drop(reply.send(self.end())),
-            Order::Rest if !self.state().is_active() => self.let_go(),
+            Order::Policy(policy, reply) => drop(reply.send(self.set_policy(policy))),
+            Order::HandOff(account, reply) => drop(reply.send(self.hand_off(account))),
+            Order::Rest if !self.session.borrow().is_busy() => self.let_go(),
             Order::Rest => {}
             Order::Opened(result) => self.opened(result),
             Order::Acknowledged(entry, result) => self.acknowledged(&entry, result),
-            Order::Past(result) => self.recall(result),
+            Order::Past((items, problem)) => self.recall(items, problem),
             Order::Scan => self.scan(),
             Order::Found(list) => self.found(list),
             Order::Checked(Ok(())) => {}
             Order::Checked(Err(failure)) => self.notice(failure.code, failure.detail),
+            Order::Passing(name) => self.passing(&name),
+            Order::Handed(result) => self.handed(result),
+            Order::Renewed => self.renewed(),
+            Order::StartJob(command, reply) => self.ask_job(command, reply),
+            Order::JobEnded(id, job) => self.job_ended(&id, job),
         }
     }
 
     // The message is stored before anything else happens, a crash cannot lose it.
     fn send(&mut self, text: String) -> Outcome {
-        if !matches!(self.state(), SessionState::Ready | SessionState::Interrupted) {
+        if !matches!(self.state(), SessionState::Ready | SessionState::Interrupted | SessionState::AwaitingQuota) {
             return Err(Failure::safe("session_busy", "the session cannot take a message now"));
         }
         let id = self.write(&text)?;
-        self.advance(SessionState::Working);
+        self.halt();
+        self.go(id, text);
+        Ok(())
+    }
+
+    fn go(&mut self, id: EntryId, text: String) {
+        if self.state() != SessionState::Working {
+            self.advance(SessionState::Working);
+        }
         if self.link.is_some() {
             self.deliver(id, text);
         } else {
             self.queued = Some((id, text));
             self.open();
         }
-        Ok(())
     }
 
     // Stores a message and names the session after the first one.
@@ -238,12 +298,24 @@ impl Runner {
     fn answer(&mut self, id: &EntryId, decision: Decision) -> Outcome {
         let gone = || Failure::safe("approval_closed", "the request no longer waits for an answer");
         let link = self.link.clone().ok_or_else(gone)?;
-        let request = self.requests.remove(id).ok_or_else(gone)?;
-        self.decide(id, decision);
-        if decision == Decision::Accepted {
-            self.pass(request.item.as_deref(), Progress::Waiting, Progress::Running);
+        match self.requests.remove(id).ok_or_else(gone)? {
+            // Nobody would know about a job that starts after its agent gave up.
+            Request::Job { id: job, reply, .. } if reply.is_closed() => {
+                self.decide(id, Decision::Expired);
+                self.pass(Some(&jobs::source(&job)), Progress::Waiting, Progress::Declined);
+            }
+            Request::Job { id: job, command, reply } => {
+                self.decide(id, decision);
+                let _ = reply.send(self.decide_job(&job, &command, decision));
+            }
+            Request::Tool { id: asked, item } => {
+                self.decide(id, decision);
+                if decision == Decision::Accepted {
+                    self.pass(item.as_deref(), Progress::Waiting, Progress::Running);
+                }
+                self.later(async move { Order::Checked(link.answer(&asked, decision).await) });
+            }
         }
-        self.later(async move { Order::Checked(link.answer(&request.id, decision).await) });
         if self.requests.is_empty() {
             self.advance(SessionState::Working);
         }
@@ -251,6 +323,15 @@ impl Runner {
     }
 
     fn stop(&mut self) -> Outcome {
+        match self.state() {
+            SessionState::HandingOff => {
+                self.passed(Progress::Declined, String::new());
+                self.advance(SessionState::Interrupted);
+                return Ok(());
+            }
+            SessionState::AwaitingQuota => return self.set_policy(QuotaPolicy::Ask),
+            _ => {}
+        }
         if !matches!(self.state(), SessionState::Working | SessionState::AwaitingApproval) {
             return Err(Failure::safe("nothing_to_stop", "the session is not working"));
         }
@@ -288,28 +369,224 @@ impl Runner {
     }
 
     fn end(&mut self) -> Outcome {
-        if self.state().is_active() {
+        if self.session.borrow().is_busy() {
             return Err(Failure::safe("session_busy", "stop the session first"));
         }
+        self.halt();
         self.let_go();
+        jobs::stop_all(&self.tools.jobs, &self.session.borrow().id);
         if self.state() != SessionState::Ended {
             self.advance(SessionState::Ended);
         }
         Ok(())
     }
 
+    // --- Continuity ---
+
+    fn set_policy(&mut self, policy: QuotaPolicy) -> Outcome {
+        self.session.send_modify(|s| s.policy = policy);
+        self.save();
+        if self.state() == SessionState::AwaitingQuota {
+            self.halt();
+            self.limited();
+        }
+        Ok(())
+    }
+
+    fn hand_off(&mut self, account: AccountId) -> Outcome {
+        let state = self.state();
+        if !matches!(state, SessionState::Ready | SessionState::Interrupted | SessionState::AwaitingQuota) {
+            return Err(Failure::safe("session_busy", "stop the session first"));
+        }
+        if self.session.borrow().account.as_ref() == Some(&account) {
+            return Err(Failure::safe("handoff_same_account", "the session already uses this account"));
+        }
+        self.halt();
+        self.transfer(Target::One(account));
+        Ok(())
+    }
+
+    // Decides what follows a used up account.
+    fn limited(&mut self) {
+        let policy = self.session.borrow().policy;
+        if let QuotaPolicy::HandOff { order, other_tools } = policy {
+            return self.transfer(Target::Best { order, other_tools });
+        }
+        if self.state() != SessionState::AwaitingQuota {
+            self.advance(SessionState::AwaitingQuota);
+        }
+        if policy == QuotaPolicy::Wait {
+            self.wait();
+        }
+    }
+
+    // Work that ends with an order and can be called off.
+    fn pend(&mut self, work: impl Future<Output = Order> + Send + 'static) {
+        self.halt();
+        let inbox = self.inbox.clone();
+        let task = tokio::spawn(async move {
+            let order = work.await;
+            if let Some(inbox) = inbox.upgrade() {
+                let _ = inbox.send(order).await;
+            }
+        });
+        self.pending = Some(task.abort_handle());
+    }
+
+    fn halt(&mut self) {
+        self.pending.take().inspect(AbortHandle::abort);
+    }
+
+    fn wait(&mut self) {
+        let (accounts, account) = (self.tools.accounts.clone(), self.session.borrow().account.clone());
+        self.pend(async move {
+            let mut end = None;
+            loop {
+                let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+                if end.is_none_or(|end| now >= end) {
+                    let usage = match &account {
+                        Some(id) => accounts.usage(id, true).await.ok(),
+                        None => None,
+                    };
+                    // The first look only finds the time, a turn has just failed.
+                    match usage {
+                        Some(usage) if end.is_some() && !usage.is_full() => return Order::Renewed,
+                        None if end.is_some() && account.is_none() => return Order::Renewed,
+                        usage => end = Some(usage.and_then(|u| u.free_at()).unwrap_or(now + BLIND).max(now + 1)),
+                    }
+                }
+                let left = end.map_or(0, |end| end - now).max(1) as u64;
+                sleep(NAP.min(Duration::from_secs(left))).await;
+            }
+        });
+    }
+
+    // The message of the core is no entry, the user did not write it.
+    fn renewed(&mut self) {
+        self.pending = None;
+        if self.state() == SessionState::AwaitingQuota {
+            self.notice("quota_renewed", String::new());
+            let text = handoff::resume(&self.checkpoint());
+            self.go(EntryId(new_id()), text);
+        }
+    }
+
+    fn transfer(&mut self, target: Target) {
+        // A turn that has just ended leads to the wait for the limit, not back into the turn.
+        let before = if self.state() == SessionState::Working { SessionState::AwaitingQuota } else { self.state() };
+        if matches!(before, SessionState::Ready | SessionState::Interrupted) {
+            self.advance(SessionState::Working);
+        }
+        self.advance(SessionState::HandingOff);
+        let session = self.session.borrow().clone();
+        let from = session.account.as_ref().and_then(|id| self.tools.accounts.get(id).ok()).map(|a| a.name).unwrap_or_default();
+        let entry = self.add(None, Body::Handoff { from, to: String::new(), progress: Progress::Running, detail: String::new() });
+        self.passage = Some(Passage { entry, before });
+        let entries = self.line.view.entries.clone();
+        let transfer = Transfer { tools: self.tools.clone(), session, folder: self.folder.clone(), entries, target, inbox: self.inbox.clone() };
+        self.pend(async move { Order::Handed(transfer.run().await) });
+    }
+
+    fn passing(&mut self, name: &str) {
+        if let Some(id) = self.passage.as_ref().map(|p| p.entry.clone()) {
+            self.change(&id, |body| {
+                if let Body::Handoff { to, .. } = body {
+                    *to = name.into();
+                }
+            });
+        }
+    }
+
+    // Closes the entry of the transfer and returns the state from before it.
+    fn passed(&mut self, outcome: Progress, found: String) -> Option<SessionState> {
+        self.halt();
+        let Passage { entry, before } = self.passage.take()?;
+        self.change(&entry, |body| {
+            if let Body::Handoff { progress, detail, .. } = body {
+                (*progress, *detail) = (outcome, found);
+            }
+        });
+        Some(before)
+    }
+
+    fn handed(&mut self, result: Result<Handed, Failure>) {
+        let (progress, detail) = match &result {
+            Ok(handed) => (Progress::Completed, handed.summary.clone()),
+            Err(failure) => (Progress::Failed, failure.detail.clone()),
+        };
+        // A stop may have come first.
+        let Some(before) = self.passed(progress, detail) else { return };
+        self.advance(SessionState::Working);
+        match result {
+            Ok(handed) => {
+                self.take_over(handed);
+                if before == SessionState::Ready {
+                    self.advance(SessionState::Ready);
+                } else {
+                    self.go(EntryId(new_id()), TAKE_OVER.into());
+                }
+            }
+            Err(failure) => {
+                self.notice(failure.code, failure.detail);
+                self.advance(before);
+                let waits = before == SessionState::AwaitingQuota && self.session.borrow().policy != QuotaPolicy::Ask;
+                if waits && failure.code == "handoff_blocked" {
+                    // Asking again would end the same way, the user has to look at it.
+                    self.session.send_modify(|s| s.policy = QuotaPolicy::Ask);
+                    self.save();
+                    self.line.publish(Change::State(before));
+                } else if waits {
+                    self.wait();
+                }
+            }
+        }
+    }
+
+    fn take_over(&mut self, handed: Handed) {
+        let old = self.session.borrow().clone();
+        if let Some(link) = self.link.take()
+            && !handed.running.is_empty()
+        {
+            tokio::spawn(handoff::hold(link, self.events.take(), self.tools.clone(), old.clone(), handed.running));
+        }
+        self.let_go();
+        self.session.send_modify(|s| {
+            s.past.extend(old.source.map(|source| Leg { tool: old.tool, account: old.account, source }));
+            (s.tool, s.account, s.source) = (handed.account.tool, Some(handed.account.id), Some(handed.source));
+        });
+        self.save();
+        self.scan();
+    }
+
+    // Answers can be missing after a restart, then the stored ones help out.
+    fn checkpoint(&self) -> Checkpoint {
+        let mut found = handoff::checkpoint(&self.line.view.entries, &self.line.view.leftovers);
+        if found.answer.is_none() {
+            found.answer = self.tools.checkpoints.checkpoint(&self.session.borrow()).ok().flatten().and_then(|c| c.answer);
+        }
+        found
+    }
+
     // --- Agent ---
 
-    fn open(&self) {
-        let session = self.session.borrow();
+    fn open(&mut self) {
+        let session = self.session.borrow().clone();
+        // A side question may change nothing and has no use for jobs.
+        self.pass = (session.kind == SessionKind::Lead).then(|| self.tools.keys.give(&session.id, Access::Normal));
+        let home = self.tools.home(session.account.as_ref());
         let request = OpenRequest {
             session: session.id.clone(),
+            home: home.as_ref().ok().cloned().flatten(),
             folder: self.folder.clone(),
             source: session.source.clone(),
+            name: session.id.0.clone(),
             approvals: session.approvals,
             kind: session.kind,
+            access: Access::Normal,
+            checked: !session.past.is_empty(),
+            bridge: self.pass.as_ref().and_then(Pass::bridge),
         };
-        let adapter = self.tools.adapter(session.tool);
+        let adapter = home.and_then(|_| self.tools.adapter(session.tool));
         drop(session);
         self.later(async move {
             Order::Opened(match adapter {
@@ -350,6 +627,7 @@ impl Runner {
     // Dropping the link ends the process of the tool.
     fn let_go(&mut self) {
         self.link = None;
+        self.pass = None;
         self.events = None;
         self.requests.clear();
         self.stop_by = None;
@@ -405,13 +683,13 @@ impl Runner {
             AgentEvent::ApprovalAsked { request, item, operation, reason } => {
                 self.pass(item.as_deref(), Progress::Running, Progress::Waiting);
                 let id = self.add(None, Body::Approval(Approval { operation, reason, decision: None }));
-                self.requests.insert(id, Request { id: request, item });
+                self.requests.insert(id, Request::Tool { id: request, item });
                 if self.state() == SessionState::Working {
                     self.advance(SessionState::AwaitingApproval);
                 }
             }
             AgentEvent::ApprovalClosed { request } => {
-                if let Some(id) = self.requests.iter().find(|(_, r)| r.id == request).map(|(id, _)| id.clone()) {
+                if let Some(id) = self.requests.iter().find(|(_, r)| matches!(r, Request::Tool { id, .. } if *id == request)).map(|(id, _)| id.clone()) {
                     self.requests.remove(&id);
                     self.decide(&id, Decision::Expired);
                     if self.requests.is_empty() && self.state() == SessionState::AwaitingApproval {
@@ -441,10 +719,17 @@ impl Runner {
         if self.state() == SessionState::AwaitingApproval && end != TurnEnd::Interrupted {
             self.advance(SessionState::Working);
         }
+        let saved = self.tools.checkpoints.save_checkpoint(&self.session.borrow(), &self.checkpoint());
+        self.report(saved);
+        let lead = self.session.borrow().kind == SessionKind::Lead;
         match end {
             _ if !self.state().is_active() => {}
             TurnEnd::Interrupted => self.advance(SessionState::Interrupted),
             TurnEnd::Completed => self.advance(SessionState::Ready),
+            TurnEnd::Failed { code: code @ "quota_exhausted", detail } if lead => {
+                self.notice(code, detail);
+                self.limited();
+            }
             // The tool is still there and can take the next message.
             TurnEnd::Failed { code, detail } => {
                 self.notice(code, detail);
@@ -467,6 +752,80 @@ impl Runner {
         self.settle(Delivery::Unknown);
         self.advance(SessionState::Interrupted);
         self.scan();
+    }
+
+    // --- Jobs ---
+
+    fn ask_job(&mut self, command: String, reply: Reply<Result<String, Failure>>) {
+        if self.link.is_none() || !matches!(self.state(), SessionState::Working | SessionState::AwaitingApproval) {
+            let _ = reply.send(Err(Failure::safe("session_busy", "the session is not working")));
+            return;
+        }
+        // An agent repeats the ID, so it is short. It only has to be unique within the session.
+        let id: String = new_id().chars().take(8).collect();
+        self.put_job(&id, command.clone(), String::new(), Progress::Waiting, None);
+        let operation = Operation::Command { command: command.clone(), folder: Some(self.folder.clone()) };
+        let entry = self.add(None, Body::Approval(Approval { operation, reason: None, decision: None }));
+        self.requests.insert(entry, Request::Job { id, command, reply });
+        if self.state() == SessionState::Working {
+            self.advance(SessionState::AwaitingApproval);
+        }
+    }
+
+    fn decide_job(&mut self, id: &str, command: &str, decision: Decision) -> Result<String, Failure> {
+        if decision != Decision::Accepted {
+            self.pass(Some(&jobs::source(id)), Progress::Waiting, Progress::Declined);
+            return Err(Failure::safe("job_declined", "the user does not allow this job"));
+        }
+        let started = self.tools.jobs.start(&self.session.borrow().id, id, command, &self.folder);
+        let progress = if started.is_ok() { Progress::Running } else { Progress::Failed };
+        self.pass(Some(&jobs::source(id)), Progress::Waiting, progress);
+        started?;
+        self.watch(id.into());
+        Ok(id.into())
+    }
+
+    fn put_job(&mut self, id: &str, command: String, text: String, progress: Progress, exit_code: Option<i32>) {
+        let mut output = String::new();
+        crate::timeline::push_tail(&mut output, &text);
+        self.put(&jobs::source(id), Body::Command { command, output, progress, exit_code: exit_code.map(Into::into) });
+    }
+
+    // Jobs go on while the session is closed, so a restored session asks what became of them.
+    fn recall_jobs(&mut self) {
+        let list = self.tools.jobs.list(&self.session.borrow().id);
+        for job in list {
+            if job.state == JobState::Running {
+                self.put_job(&job.id, job.command, String::new(), Progress::Running, None);
+            }
+            self.watch(job.id);
+        }
+    }
+
+    fn watch(&self, id: String) {
+        let (inbox, jobs, session) = (self.inbox.clone(), self.tools.jobs.clone(), self.session.borrow().id.clone());
+        tokio::spawn(async move {
+            loop {
+                let job = jobs::look(&jobs, &session, &id).await;
+                let Some(inbox) = inbox.upgrade() else { return };
+                if job.as_ref().is_none_or(|job| job.state != JobState::Running) {
+                    let _ = inbox.send(Order::JobEnded(id, job)).await;
+                    return;
+                }
+                drop(inbox);
+                sleep(LOOK).await;
+            }
+        });
+    }
+
+    fn job_ended(&mut self, id: &str, job: Option<Job>) {
+        let Some(job) = job else { return self.pass(Some(&jobs::source(id)), Progress::Running, Progress::Unknown) };
+        let (progress, code) = match job.state {
+            JobState::Finished(0) => (Progress::Completed, Some(0)),
+            JobState::Finished(code) => (Progress::Failed, Some(code)),
+            JobState::Running | JobState::Lost => (Progress::Unknown, None),
+        };
+        self.put_job(id, job.command, job.output, progress, code);
     }
 
     // --- Leftover commands ---
@@ -492,15 +851,15 @@ impl Runner {
 
     // The answers come from the tool. Its history also settles whether a message arrived whose
     // acknowledgement was lost.
-    fn recall(&mut self, result: Result<Vec<PastItem>, Failure>) {
-        let items = match result {
-            Ok(items) => items,
-            Err(failure) => return self.line.publish(Change::Entry(notice(failure.code, failure.detail))),
-        };
+    fn recall(&mut self, items: Vec<PastItem>, problem: Option<Failure>) {
+        let complete = problem.is_none();
+        if let Some(failure) = problem {
+            self.line.publish(Change::Entry(notice(failure.code, failure.detail)));
+        }
         let unsure: Vec<EntryId> =
             self.line.view.entries.iter().filter(|e| matches!(e.body, Body::User { delivery: Delivery::Unknown, .. })).map(|e| e.id.clone()).collect();
         // A history without IDs proves nothing, then the message stays uncertain.
-        let certain = !items.iter().any(|i| matches!(i, PastItem::User { sent_as: None }));
+        let certain = complete && !items.iter().any(|i| matches!(i, PastItem::User { sent_as: None }));
         for id in unsure {
             if items.iter().any(|i| matches!(i, PastItem::User { sent_as: Some(s) } if *s == id.0)) {
                 self.mark(&id, Delivery::Delivered);
@@ -623,12 +982,14 @@ impl Runner {
         });
     }
 
-    // Nothing may look unfinished once the turn is over.
+    // Nothing may look unfinished once the turn is over. Only a job goes on without its agent.
     fn settle(&mut self, sent: Delivery) {
         for mut entry in self.line.view.entries.clone().into_iter().rev().take(200) {
             if let Body::User { delivery: d @ Delivery::Pending, .. } = &mut entry.body {
                 *d = sent;
                 self.store(entry);
+            } else if job_of(&entry).is_some() && matches!(entry.body, Body::Command { progress: Progress::Running, .. }) {
+                continue;
             } else if entry.body.abandon() {
                 self.store(entry);
             }
@@ -659,13 +1020,35 @@ fn notice(code: &str, detail: String) -> Entry {
 pub(crate) async fn leftovers(tools: Arc<Tools>, session: Session) -> Vec<Leftover> {
     let find = move || {
         let mut found = tools.processes.tagged(&session.id);
-        found.retain(|p| tools.adapter(session.tool).is_ok_and(|a| !a.is_helper(p)));
+        // After a transfer commands of two tools can carry the same tag.
+        found.retain(|p| !p.job && tools.adapter(p.tool.unwrap_or(session.tool)).is_ok_and(|a| !a.is_helper(p)));
         found.into_iter().map(|p| Leftover { pid: p.pid, born: p.born, command: p.command }).collect()
     };
     tokio::task::spawn_blocking(find).await.unwrap_or_default()
 }
 
-async fn next(events: &mut Option<Receiver<AgentEvent>>) -> Option<AgentEvent> {
+// Every account holds its own part of the conversation. A part that cannot be read leaves the others.
+async fn histories(tools: &Tools, folder: &str, legs: Vec<Leg>) -> (Vec<PastItem>, Option<Failure>) {
+    let (mut items, mut problem) = (Vec::new(), None);
+    for (number, leg) in legs.into_iter().enumerate() {
+        let read = async { tools.adapter(leg.tool)?.history(tools.home(leg.account.as_ref())?.as_deref(), folder, &leg.source).await };
+        match read.await {
+            Ok(more) if number == 0 => items.extend(more),
+            // A later part begins with the check of the task, which was never shown.
+            Ok(more) => {
+                let mut turns = 0;
+                items.extend(more.into_iter().skip_while(|item| {
+                    turns += usize::from(matches!(item, PastItem::User { .. }));
+                    turns < 2
+                }));
+            }
+            Err(failure) => problem = Some(failure),
+        }
+    }
+    (items, problem)
+}
+
+pub(crate) async fn next(events: &mut Option<Receiver<AgentEvent>>) -> Option<AgentEvent> {
     match events {
         Some(events) => events.recv().await,
         None => std::future::pending().await,
