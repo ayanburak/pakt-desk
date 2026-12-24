@@ -5,11 +5,11 @@
 
 use crate::translate::{self, out};
 use application::contracts::Draft;
-use application::{About, Accounts, Decisions, Documents, Failure, Git, NewSession, News, Proposal, Sessions, Workspace};
+use application::{About, Accounts, Decisions, Documents, Failure, Git, NewSession, News, Proposal, Sessions, Setup, Wanted, Workspace};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use client::{CONTRACT, Call, Frame, Reply, Request, Response};
-use domain::{AccountId, Decision, EntryId, ProjectId, RulingId, RulingState, SessionId};
+use domain::{AccountId, Decision, EntryId, ProjectId, RulingId, RulingState, SessionId, Tool};
 use std::collections::HashMap;
 use std::error::Error;
 use std::path::Path;
@@ -38,6 +38,7 @@ struct Shared {
     documents: Documents,
     decisions: Decisions,
     git: Git,
+    setup: Arc<Setup>,
     news: News,
     clients: AtomicUsize,
     left: Notify,
@@ -64,6 +65,7 @@ pub struct Offer {
     pub documents: Documents,
     pub decisions: Decisions,
     pub git: Git,
+    pub setup: Arc<Setup>,
     pub news: News,
 }
 
@@ -73,8 +75,8 @@ pub async fn serve(path: &Path, offer: Offer) -> Result<(), Box<dyn Error>> {
     let _ = std::fs::remove_file(path);
     let door = UnixListener::bind(path)?;
     let (clients, left, retiring) = (AtomicUsize::new(0), Notify::new(), AtomicBool::new(false));
-    let Offer { workspace, sessions, accounts, documents, decisions, git, news } = offer;
-    let shared = Arc::new(Shared { workspace, sessions, accounts, documents, decisions, git, news, clients, left, retiring });
+    let Offer { workspace, sessions, accounts, documents, decisions, git, setup, news } = offer;
+    let shared = Arc::new(Shared { workspace, sessions, accounts, documents, decisions, git, setup, news, clients, left, retiring });
     let user = rustix::process::getuid().as_raw();
     let (mut term, mut int) = (signal(SignalKind::terminate())?, signal(SignalKind::interrupt())?);
     let (mut clock, mut alone_since) = (interval(CHECK), Some(Instant::now()));
@@ -167,7 +169,7 @@ async fn talk(stream: UnixStream, shared: &Shared) {
                 Err(Failure::new(code, format!("the running core uses contract {CONTRACT}")))
             }
             _ if !greeted => Err(Failure::safe("contract_mismatch", "the first request must be hello")),
-            Request::StartSession { .. } | Request::Send { .. } | Request::StartJob { .. } | Request::StartHelper { .. }
+            Request::StartSession { .. } | Request::Send { .. } | Request::StartJob { .. } | Request::StartHelper { .. } | Request::RunInstall { .. }
                 if shared.retiring.load(Ordering::SeqCst) =>
             {
                 Err(Failure::safe("core_retiring", "a newer window waits for this core to leave"))
@@ -197,6 +199,14 @@ async fn talk(stream: UnixStream, shared: &Shared) {
                 let (accounts, tx) = (shared.accounts.clone(), tx.clone());
                 tokio::spawn(async move {
                     let answer = accounts.usage(&AccountId(account), fresh).await.map(|usage| Response::Usage { usage: out(usage) });
+                    let _ = tx.send(Frame::Reply { id, reply: answer.map_or_else(|f| Reply::Error(out(f)), Reply::Ok) }).await;
+                });
+                continue;
+            }
+            Request::LatestVersion { tool } => {
+                let (setup, tx) = (shared.setup.clone(), tx.clone());
+                tokio::spawn(async move {
+                    let answer = setup.latest(translate::tool(tool)).await.map(|version| Response::Version { version });
                     let _ = tx.send(Frame::Reply { id, reply: answer.map_or_else(|f| Reply::Error(out(f)), Reply::Ok) }).await;
                 });
                 continue;
@@ -379,6 +389,21 @@ async fn handle(request: Request, shared: &Shared) -> Result<Response, Failure> 
         Request::ReadBytes { project, path } => {
             shared.documents.bytes(&ProjectId(project), path).await.map(|bytes| Response::Bytes { data: STANDARD.encode(bytes) })
         }
+        Request::ListSetup { project } => Ok(Response::Setup { accounts: shared.setup.list(&ProjectId(project)).await?.into_iter().map(out).collect() }),
+        Request::OpenSetup { project, path } => shared.setup.open(&ProjectId(project), path).await.map(out),
+        Request::SwitchSetup { project, account, name, path, on } => {
+            shared.setup.switch(&ProjectId(project), AccountId(account), Wanted { name, path }, on).await.map(out)
+        }
+        Request::SaveSetup { project, path, text, base } => shared.setup.save(&ProjectId(project), path, text, base).await.map(done),
+        Request::ListInstalls => {
+            let installs = [Tool::Codex, Tool::Claude, Tool::Antigravity].map(|tool| out((tool, shared.setup.install(tool)))).into();
+            Ok(Response::Installs { installs, runs: shared.setup.runs().into_iter().map(out).collect() })
+        }
+        Request::RunInstall { tool, command } => shared.setup.run(translate::tool(tool), &command).map(done),
+        Request::StopInstall { run } => {
+            shared.setup.stop(&run);
+            Ok(Response::Done)
+        }
         Request::GitStatus { project } => shared.git.status(&ProjectId(project)).await.map(|status| Response::GitStatus { status: status.map(out) }),
         Request::GitLog { project, skip } => {
             let commits = shared.git.log(&ProjectId(project), skip as usize).await?;
@@ -436,6 +461,7 @@ async fn handle(request: Request, shared: &Shared) -> Result<Response, Failure> 
         | Request::Attach { .. }
         | Request::Detach { .. }
         | Request::ReadUsage { .. }
+        | Request::LatestVersion { .. }
         | Request::StartJob { .. }
         | Request::WaitForJob { .. }
         | Request::StartHelper { .. }

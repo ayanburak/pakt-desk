@@ -29,6 +29,9 @@ The published messages are defined in `crates/client/src/contract.rs`, which als
 | `AccountFinder` | Providers | Find tool setups on the computer without reading them | Accounts |
 | `DraftStore` | Documents | Keep unsaved text | Documents |
 | `RulingStore` | Decisions | Keep proposed and approved decisions with their history | Decisions |
+| `ToolSetup` | Tool setup | Read and change the instructions, skills, hooks and servers of the tools without showing secrets | Setup |
+| `EditStore` | Tool setup | Keep the earlier texts of changed tool files | Setup |
+| `Installs` | Tool setup | Tell how a tool is installed, its newest version and the command that changes it | Setup |
 | `ProviderAdapter` | Providers | Connect one AI tool to a session and read its history | Sessions |
 | `AgentLink` | Providers | Control one open conversation | Sessions |
 | `CapabilityReader` | Providers | Report what an installed tool supports | Sessions, clients |
@@ -45,7 +48,7 @@ The published messages are defined in `crates/client/src/contract.rs`, which als
 | `Repository` | Git | Read the state, history and comparisons of a repository | Git |
 | `PlatformServices` | Composition | Supply operating system operations | Infrastructure |
 
-The code implements `ProjectStore`, `SessionStore`, `DraftStore`, `RulingStore`, `ProjectFiles`, `AccountStore`, `AccountFinder`, `CheckpointStore`, `ProviderAdapter`, `CapabilityReader`, `UsageReader`, `AgentLink`, `ProcessHost`, `JobHost` and `Repository`. The others are planned.
+The code implements `ProjectStore`, `SessionStore`, `DraftStore`, `RulingStore`, `ProjectFiles`, `AccountStore`, `AccountFinder`, `CheckpointStore`, `ProviderAdapter`, `CapabilityReader`, `UsageReader`, `AgentLink`, `ProcessHost`, `JobHost`, `Repository`, `ToolSetup`, `EditStore` and `Installs`. The others are planned.
 
 ## Events
 

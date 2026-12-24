@@ -22,6 +22,7 @@ Status — **Approved**
 | 14 | Line endings | Keep the line endings of a file, including mixed ones. | A small edit must not change every other line. | Delegated |
 | 15 | Tool of a session | Store with each session which tool leads it, and treat earlier sessions as Codex sessions. | The history of a conversation can only be read with the tool that holds it. | Delegated |
 | 16 | Approved decisions | Write an approved decision into its document first and store the approval afterwards. | A crash in between leaves a proposal that can be approved again without a second copy of the text. | Delegated |
+| 17 | Files of the tools | Keep the text of a tool file in the application database before every change, with its secrets replaced by their places. | This applies the [configuration safeguards](../product/kurulum.md) without a second copy of a secret. | Delegated |
 
 Codex keeps no output for an interrupted command, so that output is gone after a core restart.
 
@@ -41,6 +42,7 @@ A save keeps the access rights of the file. Extended attributes and hard links a
 | Tasks and timeline events | Tasks, History | Project database |
 | Playground items | Playground | Application data files |
 | Preferences | Settings | Settings files |
+| Configuration of the tools | The tools | Their own files, with earlier texts in the application database |
 | Credentials managed by the application | Providers | Operating system credential store |
 
 ## Linux locations

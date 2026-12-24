@@ -102,6 +102,22 @@ A helper goes on when the lead agent stops, and the user can stop each one in th
 
 The application shows only what a tool reports. Codex sends `thread/tokenUsage/updated` with the tokens of the last request and the size of the window. Claude Code reports the tokens with each answer and the size of the window in `modelUsage` at the end of a turn, as its [SDK reference](https://code.claude.com/docs/en/agent-sdk/typescript) describes. Antigravity reports nothing. The value is not stored, so it is unknown after a restart until the next turn ends.
 
+## Setup of the tools
+
+The setup view lists what an account would use in the open project. The places come from the documentation of the tools. A listed file is configured, which is no proof that a model received it. The state is unknown where the rule is not documented or depends on an answer given in the tool, such as trust in a hook. Hooks are listed and never run. What plugins bring is not listed yet.
+
+| Tool | Skills are turned off through | MCP servers are turned off through |
+|---|---|---|
+| Codex | `skills.config` in `config.toml` | `enabled` in `config.toml` |
+| Claude Code | `skillOverrides` in `settings.json` | Not offered. The running tool rewrites `.claude.json`, and a change from outside could get lost |
+| Antigravity | Not offered by the tool | `disabled` in `mcp_config.json` |
+
+Only a file that an account really uses can be opened. A change goes to the real file behind a link. The accounts that use it and the difference are shown before it is saved. A save is refused when the file changed meanwhile or is no valid JSON or TOML.
+
+Secrets are recognized by the name of their setting or the form of a key, and are replaced by their place, such as `[hidden env.API_KEY]`. The value is read again from the file when the text is saved. A secret in a comment, in a Markdown file or under an ordinary name is not recognized.
+
+The newest version is asked for only when the user wants to know. An update command is offered only for a kind of installation the application knows. A tool that was unpacked by hand is updated by hand, because its own updater could put a second copy beside it. An installation is refused while an agent of the same tool works, and it goes on when the window closes.
+
 ## Live trials of a transfer
 
 On 2026-12-23 a job of 45 seconds was started, its agent stopped and the task handed over. Three pairs passed: Codex to Codex, Claude Code to Claude Code and Codex to Claude Code. The job ran once, the latest message arrived unchanged and the new agent finished the task. The check took 6 to 21 seconds. The first run between two Codex accounts revealed the stored permissions described above. A really exhausted limit has not been observed yet.

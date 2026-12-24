@@ -419,3 +419,107 @@ pub struct Patch {
     /// The comparison was too long and its end is missing.
     pub cut: bool,
 }
+
+// --- Setup of the tools ---
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResourceKind {
+    Instructions,
+    Settings,
+    Skill,
+    Hook,
+    Mcp,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResourceState {
+    On,
+    Off,
+    /// The rule of the tool is not known or depends on an answer given there.
+    Unknown,
+}
+
+/// Where a resource belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Scope {
+    Account,
+    /// Every account of the tool on this computer.
+    Computer,
+    Project,
+    /// Supplied and replaced by the tool itself.
+    BuiltIn,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fault {
+    BrokenLink,
+    /// The settings file cannot be read.
+    Unreadable,
+    /// The program of an MCP server is not installed.
+    ProgramMissing,
+}
+
+/// Something an account is configured with. It is no proof that a model received it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Resource {
+    pub kind: ResourceKind,
+    pub name: String,
+    /// The path the tool looks at.
+    pub path: String,
+    /// The real file behind links, missing when the link is broken.
+    pub source: Option<String>,
+    pub linked: bool,
+    pub scope: Scope,
+    pub state: ResourceState,
+    /// The command of a hook or server without its secrets.
+    pub detail: String,
+    /// The file that turns it on and off, missing when the tool offers no switch.
+    pub switch: Option<String>,
+    pub editable: bool,
+    pub fault: Option<Fault>,
+}
+
+/// Reads and changes the configuration of the tools. Every text has its secrets hidden.
+pub trait ToolSetup: Send + Sync {
+    /// Lists what an account uses, together with a project when one is named.
+    fn resources(&self, account: &Account, project: Option<&Path>) -> Vec<Resource>;
+    /// Reads a real file. Returns nothing when it does not exist.
+    fn read(&self, path: &str) -> Result<Option<DiskText>, Failure>;
+    /// Puts the secrets back, checks the form and replaces the whole file or nothing.
+    fn write(&self, path: &str, text: &str, base: Option<&str>) -> Result<String, Failure>;
+    /// Returns the text of the switch file with the resource turned on or off.
+    fn switched(&self, tool: Tool, resource: &Resource, on: bool, text: &str) -> Result<String, Failure>;
+}
+
+/// A change the application made to a file of a tool, without its secrets.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Edit {
+    /// The time in UTC.
+    pub at: String,
+    pub old: String,
+}
+
+/// Keeps earlier texts of changed files.
+pub trait EditStore: Send + Sync {
+    /// Lists the changes of a file, the newest first.
+    fn edits(&self, path: &str) -> Result<Vec<Edit>, Failure>;
+    fn save_edit(&self, path: &str, old: &str) -> Result<(), Failure>;
+}
+
+/// How a tool is installed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Install {
+    /// The real program, missing when the tool is not installed.
+    pub path: Option<String>,
+    /// Installs or updates the tool. Missing when it was installed in a way of its own.
+    pub command: Option<String>,
+    /// The places a first installation is known to change. Empty for an installed tool.
+    pub places: Vec<String>,
+}
+
+#[async_trait]
+pub trait Installs: Send + Sync {
+    fn install(&self, tool: Tool) -> Install;
+    /// Asks the provider over the network for the newest version.
+    async fn latest(&self, tool: Tool) -> Result<String, Failure>;
+}

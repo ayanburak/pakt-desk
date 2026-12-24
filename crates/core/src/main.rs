@@ -14,15 +14,15 @@ mod server;
 mod translate;
 
 use application::contracts::{Adapters, Bridge};
-use application::{Accounts, Decisions, Documents, Git, News, Outside, Sessions, Workspace};
+use application::{Accounts, Decisions, Documents, Git, News, Outside, Sessions, Setup, Workspace};
 use client::Locations;
 use domain::Tool;
-use infrastructure::{Antigravity, Claude, Codex, InstalledGit, LinuxProcesses, LocalAccounts, LocalFiles, LocalJobs, Storage};
+use infrastructure::{Antigravity, Claude, Codex, InstalledGit, LinuxProcesses, LocalAccounts, LocalFiles, LocalInstalls, LocalJobs, LocalSetup, Storage};
 use std::collections::HashMap;
 use std::error::Error;
 use std::fs::{self, DirBuilder, File, OpenOptions, Permissions, TryLockError};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tracing_subscriber::EnvFilter;
 
@@ -67,15 +67,17 @@ fn main() -> Result<(), Box<dyn Error>> {
 async fn run(places: Locations) -> Result<(), Box<dyn Error>> {
     let storage = Arc::new(Storage::open(&places.data)?);
     let program = |variable: &str, name: &str| std::env::var(variable).unwrap_or_else(|_| name.into());
+    let [codex, claude, antigravity] = [("DESK_CODEX", "codex"), ("DESK_CLAUDE", "claude"), ("DESK_ANTIGRAVITY", "agy")].map(|(v, n)| program(v, n));
+    let programs = HashMap::from([(Tool::Codex, codex.clone()), (Tool::Claude, claude.clone()), (Tool::Antigravity, antigravity.clone())]);
     let adapters: Adapters = HashMap::from([
-        (Tool::Codex, Arc::new(Codex::new(program("DESK_CODEX", "codex"), vec!["app-server".into()])) as _),
-        (Tool::Claude, Arc::new(Claude::new(program("DESK_CLAUDE", "claude"))) as _),
-        (Tool::Antigravity, Arc::new(Antigravity::new(program("DESK_ANTIGRAVITY", "agy"))) as _),
+        (Tool::Codex, Arc::new(Codex::new(codex, vec!["app-server".into()])) as _),
+        (Tool::Claude, Arc::new(Claude::new(claude)) as _),
+        (Tool::Antigravity, Arc::new(Antigravity::new(antigravity)) as _),
     ]);
     let workspace = Arc::new(Workspace::new(storage.clone()));
     let aside = places.aside().display().to_string();
-    let home = std::env::var_os("HOME").map(Into::into).unwrap_or_default();
-    let accounts = Arc::new(Accounts::new(storage.clone(), Arc::new(LocalAccounts { home }), adapters.clone(), aside.clone()));
+    let home: PathBuf = std::env::var_os("HOME").map(Into::into).unwrap_or_default();
+    let accounts = Arc::new(Accounts::new(storage.clone(), Arc::new(LocalAccounts { home: home.clone() }), adapters.clone(), aside.clone()));
     // Read once, an update replaces the file while this process runs.
     let own = std::env::current_exe()?;
     let bridge = places.runtime.parent().map(|runtime| Bridge {
@@ -86,12 +88,22 @@ async fn run(places: Locations) -> Result<(), Box<dyn Error>> {
     let jobs = Arc::new(LocalJobs::new(places.state.join("jobs"), own));
     let news = News::default();
     let (store, checkpoints, processes) = (storage.clone(), storage.clone(), Arc::new(LinuxProcesses));
-    let outside = Outside { store, checkpoints, adapters, accounts: accounts.clone(), processes, jobs, bridge, news: news.clone() };
-    let sessions = Arc::new(Sessions::new(workspace.clone(), outside, aside));
+    let outside = Outside { store, checkpoints, adapters, accounts: accounts.clone(), processes, jobs: jobs.clone(), bridge, news: news.clone() };
+    let sessions = Arc::new(Sessions::new(workspace.clone(), outside, aside.clone()));
     let documents = Documents::new(workspace.clone(), Arc::new(LocalFiles), storage.clone());
-    let decisions = Decisions::new(workspace.clone(), Arc::new(LocalFiles), storage, news.clone());
+    let decisions = Decisions::new(workspace.clone(), Arc::new(LocalFiles), storage.clone(), news.clone());
     let git = Git::new(workspace.clone(), Arc::new(InstalledGit));
-    server::serve(&places.socket(), server::Offer { workspace, sessions, accounts, documents, decisions, git, news }).await
+    let setup = Arc::new(Setup {
+        workspace: workspace.clone(),
+        accounts: accounts.clone(),
+        sessions: sessions.clone(),
+        files: Arc::new(LocalSetup { home: home.clone() }),
+        edits: storage,
+        installs: Arc::new(LocalInstalls { home, programs }),
+        jobs,
+        folder: aside,
+    });
+    server::serve(&places.socket(), server::Offer { workspace, sessions, accounts, documents, decisions, git, setup, news }).await
 }
 
 // Only the user may look inside, the folders hold conversations and the control socket. The web

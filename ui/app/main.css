@@ -1160,6 +1160,142 @@ input[type="text"] {
   margin: 6px 0;
 }
 
+.setup {
+  flex: 1;
+  padding: 18px 24px 48px;
+  overflow: auto;
+}
+
+.setup > * {
+  max-width: 820px;
+  margin-inline: auto;
+}
+
+.setup section h2 {
+  margin: 24px 0 4px;
+  padding-inline: 0;
+}
+
+.setup ul,
+.past ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.setup li {
+  padding: 10px 0;
+  border-top: 1px solid var(--line);
+}
+
+.setup li > small {
+  display: block;
+  overflow-wrap: anywhere;
+}
+
+.setup li .row > * {
+  flex: none;
+  max-width: 100%;
+}
+
+.setup li > .row > button:last-child:not(.link) {
+  margin-left: auto;
+}
+
+.setup .off .link,
+.setup .off span {
+  color: var(--soft);
+}
+
+.setup .pick {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 18px;
+  margin-bottom: 8px;
+  padding: 0;
+  border: 0;
+}
+
+.setup .pick legend {
+  padding: 0 0 6px;
+}
+
+.setup .pick label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.setup .fault {
+  color: var(--removed);
+}
+
+.installs > .row {
+  align-items: baseline;
+  justify-content: space-between;
+}
+
+.installs .ask {
+  margin-top: 10px;
+  padding: 14px 16px;
+  border: 2px solid var(--action);
+  border-radius: var(--radius);
+}
+
+.installs pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.change {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.change > header {
+  padding: 14px 24px;
+  border-bottom: 1px solid var(--line);
+}
+
+.change > header p {
+  margin: 6px 0;
+}
+
+.change .text {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+
+.change .text .cm-content {
+  padding: 16px 24px;
+}
+
+.change .sides {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  border-bottom: 1px solid var(--line);
+}
+
+.change .sides small {
+  padding: 6px 12px;
+}
+
+.past {
+  flex: none;
+  max-height: 40%;
+  padding: 10px 24px;
+  border-top: 1px solid var(--line);
+  overflow: auto;
+}
+
+.past li {
+  justify-content: space-between;
+  padding: 4px 0;
+}
+
 .branch {
   display: flex;
   align-items: center;

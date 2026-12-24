@@ -189,6 +189,87 @@ impl Out<c::ToolInfo> for (domain::Tool, application::contracts::Capabilities) {
     }
 }
 
+impl Out<c::AccountSetup> for (domain::Account, Vec<application::contracts::Resource>) {
+    fn out(self) -> c::AccountSetup {
+        c::AccountSetup { account: self.0.out(), resources: all(self.1) }
+    }
+}
+
+impl Out<c::Resource> for application::contracts::Resource {
+    fn out(self) -> c::Resource {
+        c::Resource {
+            kind: self.kind.out(),
+            name: self.name,
+            path: self.path,
+            source: self.source,
+            linked: self.linked,
+            scope: self.scope.out(),
+            state: self.state.out(),
+            detail: self.detail,
+            switch: self.switch.is_some(),
+            editable: self.editable,
+            fault: self.fault.map(out),
+        }
+    }
+}
+
+impl Out<c::ResourceKind> for application::contracts::ResourceKind {
+    fn out(self) -> c::ResourceKind {
+        match self {
+            Self::Instructions => c::ResourceKind::Instructions,
+            Self::Settings => c::ResourceKind::Settings,
+            Self::Skill => c::ResourceKind::Skill,
+            Self::Hook => c::ResourceKind::Hook,
+            Self::Mcp => c::ResourceKind::Mcp,
+        }
+    }
+}
+
+impl Out<c::ResourceState> for application::contracts::ResourceState {
+    fn out(self) -> c::ResourceState {
+        match self {
+            Self::On => c::ResourceState::On,
+            Self::Off => c::ResourceState::Off,
+            Self::Unknown => c::ResourceState::Unknown,
+        }
+    }
+}
+
+impl Out<c::Scope> for application::contracts::Scope {
+    fn out(self) -> c::Scope {
+        match self {
+            Self::Account => c::Scope::Account,
+            Self::Computer => c::Scope::Computer,
+            Self::Project => c::Scope::Project,
+            Self::BuiltIn => c::Scope::BuiltIn,
+        }
+    }
+}
+
+impl Out<c::Fault> for application::contracts::Fault {
+    fn out(self) -> c::Fault {
+        match self {
+            Self::BrokenLink => c::Fault::BrokenLink,
+            Self::Unreadable => c::Fault::Unreadable,
+            Self::ProgramMissing => c::Fault::ProgramMissing,
+        }
+    }
+}
+
+impl Out<c::Response> for application::OpenedSetup {
+    fn out(self) -> c::Response {
+        let disk = self.disk.map(|d| c::DiskText { text: d.text, version: d.version });
+        let edits = self.edits.into_iter().map(|e| c::Edit { at: e.at, old: e.old }).collect();
+        c::Response::SetupFile { file: c::SetupFile { path: self.path, text: self.text, disk, reach: self.reach, edits } }
+    }
+}
+
+impl Out<c::Install> for (domain::Tool, application::contracts::Install) {
+    fn out(self) -> c::Install {
+        c::Install { tool: self.0.out(), path: self.1.path, command: self.1.command, places: self.1.places }
+    }
+}
+
 impl Out<c::GitStatus> for application::contracts::GitStatus {
     fn out(self) -> c::GitStatus {
         c::GitStatus { branch: self.branch, changes: all(self.changes) }

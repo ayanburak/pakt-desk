@@ -42,11 +42,11 @@ pub(crate) async fn version(program: &str) -> Option<String> {
     let mut command = Command::new(program);
     command.arg("--version").stdin(Stdio::null()).kill_on_drop(true);
     let output = timeout(LIMIT, command.output()).await.ok()?.ok()?;
-    output.status.success().then(|| number(&String::from_utf8_lossy(&output.stdout)))
+    output.status.success().then(|| version_of(&String::from_utf8_lossy(&output.stdout)))
 }
 
 // The tools surround the number with their name in different ways.
-fn number(line: &str) -> String {
+pub(crate) fn version_of(line: &str) -> String {
     let words = line.split_whitespace();
     let found = words.clone().find(|w| w.starts_with(|c: char| c.is_ascii_digit()) && w.contains('.'));
     found.or(words.clone().next()).unwrap_or_default().into()
@@ -70,7 +70,7 @@ mod tests {
     #[test]
     fn the_version_is_found_beside_any_name() {
         for line in ["codex-cli 0.177.4", "0.177.4 (Codex)", "0.177.4\n"] {
-            assert_eq!(number(line), "0.177.4");
+            assert_eq!(version_of(line), "0.177.4");
         }
     }
 

@@ -10,7 +10,7 @@
 // them in its history and a second copy would double the space.
 
 use application::Failure;
-use application::contracts::{AccountStore, CheckpointStore, Draft, DraftStore, ProjectStore, RulingStore, SessionStore};
+use application::contracts::{AccountStore, CheckpointStore, Draft, DraftStore, Edit, EditStore, ProjectStore, RulingStore, SessionStore};
 use domain::{Account, AccountId, Body, Checkpoint, Entry, EntryId, Project, ProjectId, Ruling, RulingId, Session, SessionId};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde_json::{Value, json};
@@ -28,6 +28,8 @@ const APPLICATION: &[&str] = &[
     id TEXT PRIMARY KEY, tool TEXT NOT NULL, home TEXT NOT NULL, name TEXT NOT NULL, linked INTEGER NOT NULL,
     place INTEGER NOT NULL, UNIQUE(tool, home)
 ) STRICT;",
+    "CREATE TABLE edits (seq INTEGER PRIMARY KEY, path TEXT NOT NULL, old TEXT NOT NULL, at TEXT NOT NULL) STRICT;
+CREATE INDEX edits_path ON edits(path, seq);",
 ];
 const PROJECT: &[&str] = &[
     "CREATE TABLE sessions (
@@ -177,6 +179,22 @@ impl AccountStore for Storage {
             change.execute("UPDATE accounts SET place = ?1 WHERE id = ?2", params![place as i64, id.0]).map_err(failed)?;
         }
         change.commit().map_err(failed)
+    }
+}
+
+// --- Changes to the files of tools ---
+
+impl EditStore for Storage {
+    fn edits(&self, path: &str) -> Result<Vec<Edit>, Failure> {
+        let db = self.application.lock().unwrap();
+        let mut query = db.prepare("SELECT at, old FROM edits WHERE path = ?1 ORDER BY seq DESC LIMIT 50").map_err(failed)?;
+        let rows = query.query_map([path], |r| Ok(Edit { at: r.get(0)?, old: r.get(1)? })).map_err(failed)?;
+        rows.collect::<Result<_, _>>().map_err(failed)
+    }
+
+    fn save_edit(&self, path: &str, old: &str) -> Result<(), Failure> {
+        let text = format!("INSERT INTO edits (path, old, at) VALUES (?1, ?2, {NOW})");
+        self.application.lock().unwrap().execute(&text, params![path, old]).map(drop).map_err(failed)
     }
 }
 

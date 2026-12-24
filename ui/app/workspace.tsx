@@ -18,6 +18,8 @@ import { Question, type Spot } from "../features/session/question";
 import { type Quote, withQuote } from "../features/session/quote";
 import { useSessions } from "../features/session/sessions";
 import { StartSession } from "../features/session/start";
+import { isChanged, type Work } from "../features/setup/setup";
+import { SetupView } from "../features/setup/view";
 import type { ErrorInfo, Project } from "../shared/contract";
 import { type Listen, openAddress, toError } from "../shared/core";
 import { FollowLink } from "../shared/markdown";
@@ -26,7 +28,7 @@ import { Problem } from "../shared/problem";
 import { Split } from "../shared/split";
 import { text } from "../shared/text";
 import { goalOf } from "./links";
-import { DECISIONS, GIT, Tabs } from "./tabs";
+import { DECISIONS, GIT, SETUP, Tabs } from "./tabs";
 import { SessionTree } from "./tree";
 
 type Aside = { quote: Quote | null; spot: Spot | null; session: string | null };
@@ -43,6 +45,7 @@ export function Workspace({ project, listen, onClose }: { project: Project; list
   const [tabs, setTabs] = useMemory<string[]>(`tabs:${project.id}`, []);
   const [front, setFront] = useMemory<string | null>(`tab:${project.id}`, null);
   const [unsaved, setUnsaved] = useState<Record<string, boolean>>({});
+  const [work, setWork] = useState<Work | null>(null);
   const [picked, setPicked] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const [quote, setQuote] = useState<Quote | null>(null);
@@ -164,6 +167,9 @@ export function Workspace({ project, listen, onClose }: { project: Project; list
               <button type="button" aria-pressed={current === DECISIONS} onClick={() => open(DECISIONS)}>
                 {waiting > 0 ? text("decisions.waiting", { count: String(waiting) }) : text("decisions.title")}
               </button>
+              <button type="button" aria-pressed={current === SETUP} onClick={() => open(SETUP)}>
+                {text("setup.title")}
+              </button>
               <h2>{text("documents.title")}</h2>
               {documents.list && (
                 <DocumentList list={documents.list} current={current} unsaved={unsaved} onOpen={open} />
@@ -212,7 +218,15 @@ export function Workspace({ project, listen, onClose }: { project: Project; list
           </>
         )}
         <main>
-          {tabs.length > 0 && <Tabs tabs={tabs} current={current} unsaved={unsaved} onPick={setFront} onClose={shut} />}
+          {tabs.length > 0 && (
+            <Tabs
+              tabs={tabs}
+              current={current}
+              unsaved={{ ...unsaved, [SETUP]: isChanged(work) }}
+              onPick={setFront}
+              onClose={shut}
+            />
+          )}
           {current === GIT ? (
             <GitView project={project.id} listen={listen} onOpen={open} />
           ) : current === DECISIONS ? (
@@ -224,6 +238,8 @@ export function Workspace({ project, listen, onClose }: { project: Project; list
               onOpen={open}
               onSource={pick}
             />
+          ) : current === SETUP ? (
+            <SetupView project={project.id} listen={listen} work={work} onWork={setWork} />
           ) : current ? (
             <DocumentView
               key={current}

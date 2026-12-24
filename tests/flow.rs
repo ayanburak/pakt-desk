@@ -1096,3 +1096,102 @@ async fn a_repository_is_shown_only_in_a_trusted_project() {
     let Response::GitLog { commits } = window.ask(Request::GitLog { project, skip: 0 }).await else { panic!() };
     assert_eq!(commits.iter().map(|c| c.subject.as_str()).collect::<Vec<_>>(), ["Second", "First"]);
 }
+
+// --- Setup of the tools ---
+
+impl Home {
+    fn put(&self, path: &str, text: &str) -> String {
+        let path = self.folder.path().canonicalize().unwrap().join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, text).unwrap();
+        path.display().to_string()
+    }
+}
+
+#[tokio::test]
+async fn a_shared_setting_names_its_accounts_and_can_be_taken_back() {
+    let mut home = Home::new();
+    let shared = home.put("ai/settings.json", "{\n  \"env\": {\n    \"API_TOKEN\": \"very-private\"\n  }\n}\n");
+    let other = home.put("ai/other.md", "not in use");
+    home.put("project/CLAUDE.md", "Rules");
+    for account in [".claude", ".claude-2"] {
+        home.put(&format!("{account}/projects/x"), "");
+        home.put(&format!("{account}/skills/plan/SKILL.md"), "---\nname: plan\n---\n");
+        std::os::unix::fs::symlink(&shared, home.folder.path().join(account).join("settings.json")).unwrap();
+    }
+    home.start();
+    let window = home.window().await;
+    let project = home.open(&window).await;
+    for account in [".claude", ".claude-2"] {
+        let place = home.folder.path().join(account).display().to_string();
+        window.ask(Request::AddAccount { tool: Tool::Claude, home: place, name: account.into() }).await;
+    }
+    let list = async || {
+        let Response::Setup { accounts } = window.ask(Request::ListSetup { project: project.clone() }).await else { panic!() };
+        accounts
+    };
+    let accounts = list().await;
+    let skill = accounts[0].resources.iter().find(|r| r.name == "plan").unwrap().clone();
+    assert!(skill.switch && skill.state == ResourceState::On);
+    assert!(accounts[1].resources.iter().any(|r| r.name == "CLAUDE.md" && r.scope == Scope::Project));
+
+    let account = accounts[0].account.id.clone();
+    let switch = Request::SwitchSetup { project: project.clone(), account, name: skill.name, path: skill.path, on: false };
+    let Response::SetupFile { file } = window.ask(switch).await else { panic!() };
+    assert_eq!((&file.path, &file.reach), (&shared, &vec![".claude".to_owned(), ".claude-2".to_owned()]));
+    assert!(file.text.contains("\"plan\": \"off\"") && !file.text.contains("very-private"));
+    assert!(!std::fs::read_to_string(&shared).unwrap().contains("plan"), "nothing changes before it is saved");
+    let base = file.disk.map(|disk| disk.version);
+    let save = |text: String, base| Request::SaveSetup { project: project.clone(), path: shared.clone(), text, base };
+    window.ask(save(file.text, base.clone())).await;
+    let saved = std::fs::read_to_string(&shared).unwrap();
+    assert!(saved.contains("very-private") && saved.contains("\"off\""), "{saved}");
+    assert!(list().await.iter().all(|a| a.resources.iter().any(|r| r.name == "plan" && r.state == ResourceState::Off)));
+    assert_eq!(window.link.request(save("{}".into(), base)).await.unwrap_err().code, "document_changed");
+
+    let Response::SetupFile { file } = window.ask(Request::OpenSetup { project: project.clone(), path: shared.clone() }).await else { panic!() };
+    assert_eq!(file.edits.len(), 1);
+    assert!(!file.edits[0].old.contains("very-private"));
+    window.ask(save(file.edits[0].old.clone(), file.disk.map(|disk| disk.version))).await;
+    let back = std::fs::read_to_string(&shared).unwrap();
+    assert!(back.contains("very-private") && !back.contains("plan"));
+    let refused = window.link.request(Request::OpenSetup { project: project.clone(), path: other }).await.unwrap_err();
+    assert_eq!(refused.code, "setup_unknown");
+}
+
+#[tokio::test]
+async fn a_missing_tool_is_installed_with_the_command_the_user_saw() {
+    let mut home = Home::new();
+    // Stands in for the network. The installer it returns only leaves a file.
+    let curl = home
+        .put("bin/curl", "#!/bin/sh\ncase \"$*\" in *install.sh*) echo 'echo set up; touch \"$HOME/installed\"';; *) echo '{\"version\":\"9.8.7\"}';; esac\n");
+    std::fs::set_permissions(&curl, Permissions::from_mode(0o755)).unwrap();
+    let path = format!("{}:{}", home.folder.path().join("bin").display(), std::env::var("PATH").unwrap());
+    home.core = Some(home.command().env("PATH", path).env("DESK_ANTIGRAVITY", "/nowhere/agy").spawn().unwrap());
+    let window = home.window().await;
+    let list = async || {
+        let Response::Installs { installs, runs } = window.ask(Request::ListInstalls).await else { panic!() };
+        (installs, runs)
+    };
+    let (installs, _) = list().await;
+    let of = |tool| installs.iter().find(|i| i.tool == tool).unwrap();
+    assert_eq!(of(Tool::Codex).command, None, "nobody knows how the stand-in was installed");
+    assert!(of(Tool::Antigravity).places.iter().any(|place| place.ends_with(".local/bin/agy")));
+    let command = of(Tool::Antigravity).command.clone().unwrap();
+    let Response::Version { version } = window.ask(Request::LatestVersion { tool: Tool::Antigravity }).await else { panic!() };
+    assert_eq!(version, "9.8.7");
+    let refused = window.link.request(Request::RunInstall { tool: Tool::Antigravity, command: "touch other".into() }).await;
+    assert_eq!(refused.unwrap_err().code, "setup_command_changed");
+    window.ask(Request::RunInstall { tool: Tool::Antigravity, command }).await;
+    let ended = async {
+        loop {
+            if let Some(run) = list().await.1.pop().filter(|run| run.state != JobState::Running) {
+                return run;
+            }
+            sleep(Duration::from_millis(50)).await;
+        }
+    };
+    let run = timeout(LIMIT, ended).await.unwrap();
+    assert_eq!((run.exit_code, run.output.trim()), (Some(0), "set up"));
+    assert!(home.folder.path().join("installed").exists());
+}

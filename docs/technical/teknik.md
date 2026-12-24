@@ -105,6 +105,10 @@ The figures move by about 20 MB between runs because the engine frees memory at 
 
 `tools/measure.py` ran the M5 package five times on 2026-12-24. It opened in 0.41 to 0.99 seconds, with a median of 0.44 seconds, and used 166 to 169 MB at the trust question, with 0.28 percent idle processor use and a package of 6.1 MB. The lower memory is no proven improvement, because earlier versions moved by a similar amount with the state of the computer and were not measured again beside it.
 
+## Setup measurement
+
+`tools/measure.py` ran the M6 package five times on 2026-12-24. It opened in 0.41 to 0.86 seconds, with a median of 0.43 seconds, and used 168 to 170 MB at the trust question, with 0.02 percent idle processor use and a package of 6.3 MB. Listing the setup of six real accounts took 0.24 seconds in a development build.
+
 ## Required validation
 
 Repeat the measurements with a long conversation in the product, a terminal and a project index.

@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type {
   Account,
+  AccountSetup,
   Change,
   Document,
   Entry,
@@ -13,6 +14,7 @@ import type {
   Ruling,
   Session,
   SessionState,
+  SetupFile,
 } from "../shared/contract";
 import { text } from "../shared/text";
 
@@ -490,4 +492,86 @@ test("an older core finishes before the project opens", async () => {
   expect(core.renewed).toEqual([false, true]);
   await act(async () => finish());
   await screen.findByRole("textbox");
+});
+
+test("a switch shows its change and every account it reaches before it is saved", async () => {
+  await openProject();
+  const usual = core.answer;
+  const skill = {
+    kind: "skill",
+    name: "plan",
+    path: "/h/.claude/skills/plan/SKILL.md",
+    source: "/h/ai/plan/SKILL.md",
+    linked: true,
+    scope: "account",
+    state: "on",
+    detail: "",
+    switch: true,
+    editable: true,
+    fault: null,
+  } as const;
+  const setupOf = (name: string): AccountSetup => ({
+    account: { id: name, tool: "claude", name, home: `/h/${name}` },
+    resources: [skill],
+  });
+  const file: SetupFile = {
+    path: "/h/ai/settings.json",
+    text: '{"skillOverrides":{"plan":"off"}}',
+    disk: { text: "{}", version: "1" },
+    reach: ["one", "two"],
+    edits: [{ at: "2026-12-24T10:00:00.000Z", old: "{ }" }],
+  };
+  core.answer = (request) => {
+    if (request.method === "list_setup") return { type: "setup", accounts: [setupOf("one"), setupOf("two")] };
+    if (request.method === "switch_setup") return { type: "setup_file", file };
+    if (request.method === "list_tools") return { type: "tools", tools: [] };
+    if (request.method === "list_installs") return { type: "installs", installs: [], runs: [] };
+    return usual(request);
+  };
+  await click("setup.title");
+  expect(await screen.findByText(text("setup.shared", { accounts: "two" }))).toBeTruthy();
+  await userEvent.click(screen.getByRole("button", { name: text("setup.turnOffNamed", { name: "plan" }) }));
+  expect(await screen.findByText(text("setup.reach", { accounts: "one, two" }))).toBeTruthy();
+  expect(core.requests.some((request) => request.method === "save_setup")).toBe(false);
+  // The prepared change outlives a look at another tab.
+  await click("git.title");
+  await click("setup.title");
+  await click("setup.save");
+  expect(core.requests).toContainEqual({
+    method: "save_setup",
+    project: "p",
+    path: file.path,
+    text: file.text,
+    base: "1",
+  });
+  expect(await screen.findByText(text("setup.proof"))).toBeTruthy();
+});
+
+test("a tool is updated only after its command was shown", async () => {
+  await openProject();
+  const usual = core.answer;
+  const command = "'/h/claude' update";
+  core.answer = (request) => {
+    if (request.method === "list_setup") return { type: "setup", accounts: [] };
+    if (request.method === "list_tools") {
+      const info = { version: "2.1.9", tested: "2.1.9", asks_for_files: true, closed_questions: true };
+      return { type: "tools", tools: [{ tool: "claude", ...info }] };
+    }
+    if (request.method === "list_installs") {
+      return { type: "installs", installs: [{ tool: "claude", path: "/h/claude", command, places: [] }], runs: [] };
+    }
+    if (request.method === "latest_version") return { type: "version", version: "2.1.10" };
+    return usual(request);
+  };
+  await click("setup.title");
+  await screen.findByText("2.1.9");
+  expect(core.requests.some((request) => request.method === "latest_version")).toBe(false);
+  await click("installs.look");
+  await userEvent.click(
+    await screen.findByRole("button", { name: text("installs.updateNamed", { tool: "Claude Code" }) }),
+  );
+  expect(screen.getByText(command)).toBeTruthy();
+  expect(core.requests.some((request) => request.method === "run_install")).toBe(false);
+  await click("installs.run");
+  expect(core.requests).toContainEqual({ method: "run_install", tool: "claude", command });
 });

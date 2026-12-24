@@ -54,6 +54,60 @@ export type UsageWindow = { minutes: number, used: number,
  */
 resets: number | null, };
 
+export type AccountSetup = { account: Account, resources: Array<Resource>, };
+
+export type Resource = { kind: ResourceKind, name: string, 
+/**
+ * The path the tool looks at.
+ */
+path: string, 
+/**
+ * The real file behind links, missing when the link is broken.
+ */
+source: string | null, linked: boolean, scope: Scope, state: ResourceState, 
+/**
+ * The command of a hook or server.
+ */
+detail: string, 
+/**
+ * False when the tool offers no switch.
+ */
+switch: boolean, editable: boolean, fault: Fault | null, };
+
+export type ResourceKind = "instructions" | "settings" | "skill" | "hook" | "mcp";
+
+export type ResourceState = "on" | "off" | "unknown";
+
+export type Scope = "account" | "computer" | "project" | "built_in";
+
+export type Fault = "broken_link" | "unreadable" | "program_missing";
+
+export type SetupFile = { path: string, 
+/**
+ * The text to start from. It differs from the disk when a switch prepared a change.
+ */
+text: string, 
+/**
+ * Missing when the file does not exist yet.
+ */
+disk: DiskText | null, 
+/**
+ * The names of the accounts that use the file.
+ */
+reach: Array<string>, edits: Array<Edit>, };
+
+export type Edit = { at: string, old: string, };
+
+export type Install = { tool: Tool, path: string | null, 
+/**
+ * Installs or updates it. Missing when it was installed in a way of its own.
+ */
+command: string | null, 
+/**
+ * The places a first installation is known to change. Empty for an installed tool.
+ */
+places: Array<string>, };
+
 export type Event = { "about": "session" } & SessionEvent | { "about": "documents", project: string, } | { "about": "sessions", project: string, } | { "about": "decisions", project: string, };
 
 export type Tool = "codex" | "claude" | "antigravity";
@@ -96,9 +150,9 @@ export type Request = { "method": "hello", contract: number, } | { "method": "re
 /**
  * Words of the user that the proposal rests on.
  */
-quote: string, document: string, reason: string | null, replaces: string | null, } | { "method": "read_decisions", key: string, } | { "method": "helper_accounts", key: string, } | { "method": "start_helper", key: string, task: string, account: string | null, } | { "method": "list_helpers", key: string, } | { "method": "wait_for_helper", key: string, helper: string, } | { "method": "end_helper", key: string, helper: string, } | { "method": "start_job", key: string, command: string, } | { "method": "list_jobs", key: string, } | { "method": "wait_for_job", key: string, job: string, } | { "method": "end_job", key: string, job: string, } | { "method": "hand_off", session: string, account: string, } | { "method": "list_documents", project: string, } | { "method": "read_bytes", project: string, path: string, } | { "method": "watch_documents", project: string, } | { "method": "open_document", project: string, path: string, } | { "method": "save_document", project: string, path: string, text: string, base: string | null, } | { "method": "save_draft", project: string, path: string, text: string, base: string | null, } | { "method": "drop_draft", project: string, path: string, } | { "method": "git_status", project: string, } | { "method": "git_log", project: string, skip: number, } | { "method": "git_commit", project: string, commit: string, } | { "method": "git_diff", project: string, path: string, side: Side, };
+quote: string, document: string, reason: string | null, replaces: string | null, } | { "method": "read_decisions", key: string, } | { "method": "helper_accounts", key: string, } | { "method": "start_helper", key: string, task: string, account: string | null, } | { "method": "list_helpers", key: string, } | { "method": "wait_for_helper", key: string, helper: string, } | { "method": "end_helper", key: string, helper: string, } | { "method": "start_job", key: string, command: string, } | { "method": "list_jobs", key: string, } | { "method": "wait_for_job", key: string, job: string, } | { "method": "end_job", key: string, job: string, } | { "method": "hand_off", session: string, account: string, } | { "method": "list_documents", project: string, } | { "method": "read_bytes", project: string, path: string, } | { "method": "watch_documents", project: string, } | { "method": "open_document", project: string, path: string, } | { "method": "save_document", project: string, path: string, text: string, base: string | null, } | { "method": "save_draft", project: string, path: string, text: string, base: string | null, } | { "method": "drop_draft", project: string, path: string, } | { "method": "list_setup", project: string, } | { "method": "open_setup", project: string, path: string, } | { "method": "switch_setup", project: string, account: string, name: string, path: string, on: boolean, } | { "method": "save_setup", project: string, path: string, text: string, base: string | null, } | { "method": "list_installs" } | { "method": "latest_version", tool: Tool, } | { "method": "run_install", tool: Tool, command: string, } | { "method": "stop_install", run: string, } | { "method": "git_status", project: string, } | { "method": "git_log", project: string, skip: number, } | { "method": "git_commit", project: string, commit: string, } | { "method": "git_diff", project: string, path: string, side: Side, };
 
-export type Response = { "type": "jobs", jobs: Array<Job>, } | { "type": "decisions", decisions: Array<Ruling>, } | { "type": "helpers", helpers: Array<Helper>, } | { "type": "done" } | { "type": "projects", projects: Array<Project>, } | { "type": "project", project: Project, trusted: boolean, } | { "type": "sessions", sessions: Array<Session>, } | { "type": "session", session: Session, } | { "type": "documents", documents: Array<Document>, } | { "type": "document", disk: DiskText | null, draft: Draft | null, } | { "type": "saved", version: string, } | { "type": "bytes", data: string, } | { "type": "retiring", busy: boolean, } | { "type": "tools", tools: Array<ToolInfo>, } | { "type": "accounts", accounts: Array<Account>, found: Array<Setup>, } | { "type": "usage", usage: Usage, } | { "type": "git_status", status: GitStatus | null, } | { "type": "git_log", commits: Array<Commit>, } | { "type": "git_changes", changes: Array<FileChange>, } | { "type": "git_diff", patch: string, cut: boolean, } | { "type": "attached", cursor: Cursor, view: View | null, missed: Array<SessionEvent>, };
+export type Response = { "type": "jobs", jobs: Array<Job>, } | { "type": "decisions", decisions: Array<Ruling>, } | { "type": "helpers", helpers: Array<Helper>, } | { "type": "done" } | { "type": "projects", projects: Array<Project>, } | { "type": "project", project: Project, trusted: boolean, } | { "type": "sessions", sessions: Array<Session>, } | { "type": "session", session: Session, } | { "type": "documents", documents: Array<Document>, } | { "type": "document", disk: DiskText | null, draft: Draft | null, } | { "type": "saved", version: string, } | { "type": "bytes", data: string, } | { "type": "retiring", busy: boolean, } | { "type": "tools", tools: Array<ToolInfo>, } | { "type": "accounts", accounts: Array<Account>, found: Array<Setup>, } | { "type": "usage", usage: Usage, } | { "type": "setup", accounts: Array<AccountSetup>, } | { "type": "setup_file", file: SetupFile, } | { "type": "installs", installs: Array<Install>, runs: Array<Job>, } | { "type": "version", version: string, } | { "type": "git_status", status: GitStatus | null, } | { "type": "git_log", commits: Array<Commit>, } | { "type": "git_changes", changes: Array<FileChange>, } | { "type": "git_diff", patch: string, cut: boolean, } | { "type": "attached", cursor: Cursor, view: View | null, missed: Array<SessionEvent>, };
 
 export type Project = { id: string, path: string, name: string, };
 

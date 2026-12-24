@@ -2,7 +2,8 @@
 //! importable: yes
 //!
 //! Workspace opens projects and records trust. Accounts keeps the sign-ins of the AI tools. Sessions runs the conversations
-//! and the helpers of their agents. Decisions keeps what the user approved, Documents opens and saves files and Git shows the repository. They reach storage, AI tools, processes and the
+//! and the helpers of their agents. Decisions keeps what the user approved, Documents opens and saves files and Git shows the repository. Setup shows
+//! and changes the configuration of the tools. They reach storage, AI tools, processes and the
 //! disk through the contracts module.
 //!
 //! description: Use cases of the core, independent of the database, the AI tool and the interface.
@@ -19,6 +20,7 @@ mod jobs;
 mod news;
 mod runner;
 mod sessions;
+mod setup;
 mod timeline;
 mod workspace;
 
@@ -31,6 +33,7 @@ pub use helpers::Helper;
 pub use jobs::job_of;
 pub use news::{About, News};
 pub use sessions::{NewSession, Outside, Sessions};
+pub use setup::{Opened as OpenedSetup, Setup, Wanted};
 pub use timeline::{Attached, Change, Cursor, Event, View};
 pub use workspace::Workspace;
 

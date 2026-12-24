@@ -14,6 +14,9 @@ export const GIT = "//git";
 /** The tab of the project decisions. */
 export const DECISIONS = "//decisions";
 
+/** The tab of the accounts and tools. */
+export const SETUP = "//setup";
+
 type Props = {
   tabs: string[];
   current: string | null;
@@ -22,8 +25,11 @@ type Props = {
   onClose: (tab: string) => void;
 };
 
-const nameOf = (tab: string) =>
-  tab === GIT ? "Git" : tab === DECISIONS ? text("decisions.title") : tab.slice(tab.lastIndexOf("/") + 1);
+const nameOf = (tab: string) => {
+  if (tab === GIT) return "Git";
+  if (tab === DECISIONS) return text("decisions.title");
+  return tab === SETUP ? text("setup.title") : tab.slice(tab.lastIndexOf("/") + 1);
+};
 
 /** Shows the tabs. The arrow keys move between them and Delete closes one. */
 export function Tabs({ tabs, current, unsaved, onPick, onClose }: Props) {

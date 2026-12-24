@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 /// Version both sides must share.
-pub const CONTRACT: u32 = 6;
+pub const CONTRACT: u32 = 7;
 
 // --- Frames ---
 
@@ -246,6 +246,42 @@ pub enum Request {
         project: String,
         path: String,
     },
+    /// Lists what every account uses in a project.
+    ListSetup {
+        project: String,
+    },
+    /// Opens a file that an account uses. Secrets are hidden in every text.
+    OpenSetup {
+        project: String,
+        path: String,
+    },
+    /// Prepares turning a resource on or off. The answer is saved like any other change.
+    SwitchSetup {
+        project: String,
+        account: String,
+        name: String,
+        path: String,
+        on: bool,
+    },
+    SaveSetup {
+        project: String,
+        path: String,
+        text: String,
+        base: Option<String>,
+    },
+    ListInstalls,
+    /// Asks the provider over the network. The answer may come after later ones.
+    LatestVersion {
+        tool: Tool,
+    },
+    /// Runs the command the user has seen and approved.
+    RunInstall {
+        tool: Tool,
+        command: String,
+    },
+    StopInstall {
+        run: String,
+    },
     GitStatus {
         project: String,
     },
@@ -319,6 +355,20 @@ pub enum Response {
     },
     Usage {
         usage: Usage,
+    },
+    Setup {
+        accounts: Vec<AccountSetup>,
+    },
+    SetupFile {
+        file: SetupFile,
+    },
+    /// runs holds the installations of the last weeks, the oldest first.
+    Installs {
+        installs: Vec<Install>,
+        runs: Vec<Job>,
+    },
+    Version {
+        version: String,
     },
     /// status is missing for a folder outside a repository.
     GitStatus {
@@ -469,6 +519,100 @@ pub struct Account {
 pub struct Setup {
     pub tool: Tool,
     pub home: String,
+}
+
+/// What an account uses. It is configured this way, which is no proof that a model received it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct AccountSetup {
+    pub account: Account,
+    pub resources: Vec<Resource>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct Resource {
+    pub kind: ResourceKind,
+    pub name: String,
+    /// The path the tool looks at.
+    pub path: String,
+    /// The real file behind links, missing when the link is broken.
+    pub source: Option<String>,
+    pub linked: bool,
+    pub scope: Scope,
+    pub state: ResourceState,
+    /// The command of a hook or server.
+    pub detail: String,
+    /// False when the tool offers no switch.
+    pub switch: bool,
+    pub editable: bool,
+    pub fault: Option<Fault>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum ResourceKind {
+    Instructions,
+    Settings,
+    Skill,
+    Hook,
+    Mcp,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum ResourceState {
+    On,
+    Off,
+    Unknown,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum Scope {
+    Account,
+    /// Every account of the tool on this computer.
+    Computer,
+    Project,
+    /// Supplied and replaced by the tool itself.
+    BuiltIn,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum Fault {
+    BrokenLink,
+    Unreadable,
+    ProgramMissing,
+}
+
+/// A file of a tool before a change.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct SetupFile {
+    pub path: String,
+    /// The text to start from. It differs from the disk when a switch prepared a change.
+    pub text: String,
+    /// Missing when the file does not exist yet.
+    pub disk: Option<DiskText>,
+    /// The names of the accounts that use the file.
+    pub reach: Vec<String>,
+    pub edits: Vec<Edit>,
+}
+
+/// An earlier text of a file and the time in UTC at which it was replaced.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct Edit {
+    pub at: String,
+    pub old: String,
+}
+
+/// How a tool is installed. Without a path it is missing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct Install {
+    pub tool: Tool,
+    pub path: Option<String>,
+    /// Installs or updates it. Missing when it was installed in a way of its own.
+    pub command: Option<String>,
+    /// The places a first installation is known to change. Empty for an installed tool.
+    pub places: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -794,6 +938,7 @@ mod tests {
             ($($name:ty),*) => { $(file.push_str(&format!("\nexport {}\n", <$name>::decl(&config)));)* };
         }
         add!(Ruling, RulingState, Verdict, Helper, Fill, Job, JobState, QuotaPolicy, AccountOrder, Account, Setup, Usage, UsageWindow);
+        add!(AccountSetup, Resource, ResourceKind, ResourceState, Scope, Fault, SetupFile, Edit, Install);
         add!(Event, Tool, ToolInfo, GitStatus, FileChange, ChangeKind, Commit, Side, SessionKind, Document, DiskText, Draft);
         add!(ErrorInfo, Request, Response, Project, Session, ApprovalMode, SessionState, Cursor, View, Leftover, Entry);
         add!(Body, Delivery, Progress, Operation, Decision, SessionEvent, Change, ToolStatus);
