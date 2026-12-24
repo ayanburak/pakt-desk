@@ -19,7 +19,7 @@ use crate::timeline::{Attached, Change, Cursor, Timeline, View};
 use crate::{Accounts, Failure, new_id};
 use domain::{
     AccountId, Approval, Body, Checkpoint, Decision, Delivery, Entry, EntryId, Job, JobState, Leftover, Leg, Operation, Progress, QuotaPolicy, Session,
-    SessionKind, SessionState, Tool,
+    SessionId, SessionKind, SessionState, Tool,
 };
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -34,7 +34,7 @@ const STOP_LIMIT: Duration = Duration::from_secs(10);
 // Commands get a moment to end on their own before they count as left over.
 const SETTLE: Duration = Duration::from_millis(1500);
 const LOOK: Duration = Duration::from_secs(1);
-const TITLE: usize = 60;
+pub(crate) const TITLE: usize = 60;
 // A sleeping computer stops the timer, so the clock on the wall is read again after each step.
 const NAP: Duration = Duration::from_secs(60);
 // Used when the tool does not know when its limit starts over, or contradicts the failed turn.
@@ -75,6 +75,23 @@ pub(crate) enum Order {
     End(Reply<Outcome>),
     Policy(QuotaPolicy, Reply<Outcome>),
     HandOff(AccountId, Reply<Outcome>),
+    /// An agent wants help. The answer comes once the user has decided.
+    AskHelper {
+        account: String,
+        tool: Tool,
+        task: String,
+        reply: Reply<Outcome>,
+    },
+    /// What became of a helper of this session.
+    Helper {
+        session: SessionId,
+        account: String,
+        task: String,
+        progress: Progress,
+    },
+    Report(Reply<Report>),
+    /// Looks for a message of the user and what the agent had said before it.
+    Said(String, Reply<Option<(String, Option<String>)>>),
     /// An agent wants to start a job. The answer is the ID of the job.
     StartJob(String, Reply<Result<String, Failure>>),
     /// Nobody watches, an idle agent may leave.
@@ -94,6 +111,12 @@ pub(crate) enum Order {
     JobEnded(String, Option<Job>),
 }
 
+/// The state of a session together with its last answer.
+pub(crate) struct Report {
+    pub state: SessionState,
+    pub answer: Option<String>,
+}
+
 // A transfer in progress. The state from before returns when it fails.
 struct Passage {
     entry: EntryId,
@@ -104,6 +127,7 @@ struct Passage {
 enum Request {
     Tool { id: String, item: Option<String> },
     Job { id: String, command: String, reply: Reply<Result<String, Failure>> },
+    Helper(Reply<Outcome>),
 }
 
 /// The outside end of a running session.
@@ -172,7 +196,7 @@ pub(crate) fn restore(tools: Arc<Tools>, folder: String, mut session: Session) -
 
 fn build(tools: Arc<Tools>, folder: String, session: Session, entries: Vec<Entry>) -> (Handle, Runner, Receiver<Order>) {
     let (tx, orders) = channel(64);
-    let line = Timeline::new(session.id.clone(), View { state: session.state, entries, leftovers: Vec::new() });
+    let line = Timeline::new(session.id.clone(), View { state: session.state, entries, leftovers: Vec::new(), fill: None });
     let (session, seen) = watch::channel(session);
     let runner = Runner {
         tools,
@@ -247,6 +271,13 @@ impl Runner {
             Order::Handed(result) => self.handed(result),
             Order::Renewed => self.renewed(),
             Order::StartJob(command, reply) => self.ask_job(command, reply),
+            Order::AskHelper { account, tool, task, reply } => self.ask_helper(Operation::Helper { account, tool, task }, reply),
+            Order::Helper { session, account, task, progress } => {
+                let source = format!("helper:{session}");
+                self.put(&source, Body::Helper { session, account, task, progress });
+            }
+            Order::Report(reply) => drop(reply.send(Report { state: self.state(), answer: self.last_answer() })),
+            Order::Said(quote, reply) => drop(reply.send(said(&self.line.view.entries, &quote))),
             Order::JobEnded(id, job) => self.job_ended(&id, job),
         }
     }
@@ -307,6 +338,12 @@ impl Runner {
             Request::Job { id: job, command, reply } => {
                 self.decide(id, decision);
                 let _ = reply.send(self.decide_job(&job, &command, decision));
+            }
+            Request::Helper(reply) => {
+                let gone = reply.is_closed();
+                self.decide(id, if gone { Decision::Expired } else { decision });
+                let refused = || Failure::safe("helper_declined", "the user does not allow this helper");
+                let _ = reply.send(if decision == Decision::Accepted { Ok(()) } else { Err(refused()) });
             }
             Request::Tool { id: asked, item } => {
                 self.decide(id, decision);
@@ -571,8 +608,8 @@ impl Runner {
 
     fn open(&mut self) {
         let session = self.session.borrow().clone();
-        // A side question may change nothing and has no use for jobs.
-        self.pass = (session.kind == SessionKind::Lead).then(|| self.tools.keys.give(&session.id, Access::Normal));
+        // A side question may change nothing and has no use for the core.
+        self.pass = (session.kind != SessionKind::Question).then(|| self.tools.keys.give(&session.id, Access::Normal));
         let home = self.tools.home(session.account.as_ref());
         let request = OpenRequest {
             session: session.id.clone(),
@@ -584,7 +621,7 @@ impl Runner {
             kind: session.kind,
             access: Access::Normal,
             checked: !session.past.is_empty(),
-            bridge: self.pass.as_ref().and_then(Pass::bridge),
+            bridge: self.pass.as_ref().and_then(|pass| pass.bridge(session.kind)),
         };
         let adapter = home.and_then(|_| self.tools.adapter(session.tool));
         drop(session);
@@ -699,6 +736,7 @@ impl Runner {
             }
             AgentEvent::ToolStartup { name, status, detail } => self.line.publish(Change::Tool { name, status, detail }),
             AgentEvent::Notice { code, detail } => self.notice(code, detail),
+            AgentEvent::Filled(fill) => self.line.publish(Change::Filled(fill)),
             AgentEvent::TurnEnded(end) => self.turn_ended(end),
             AgentEvent::Closed { detail } => {
                 self.let_go();
@@ -721,12 +759,12 @@ impl Runner {
         }
         let saved = self.tools.checkpoints.save_checkpoint(&self.session.borrow(), &self.checkpoint());
         self.report(saved);
-        let lead = self.session.borrow().kind == SessionKind::Lead;
+        let task = self.session.borrow().kind != SessionKind::Question;
         match end {
             _ if !self.state().is_active() => {}
             TurnEnd::Interrupted => self.advance(SessionState::Interrupted),
             TurnEnd::Completed => self.advance(SessionState::Ready),
-            TurnEnd::Failed { code: code @ "quota_exhausted", detail } if lead => {
+            TurnEnd::Failed { code: code @ "quota_exhausted", detail } if task => {
                 self.notice(code, detail);
                 self.limited();
             }
@@ -770,6 +808,25 @@ impl Runner {
         if self.state() == SessionState::Working {
             self.advance(SessionState::AwaitingApproval);
         }
+    }
+
+    fn ask_helper(&mut self, operation: Operation, reply: Reply<Outcome>) {
+        if self.link.is_none() || !matches!(self.state(), SessionState::Working | SessionState::AwaitingApproval) {
+            let _ = reply.send(Err(Failure::safe("session_busy", "the session is not working")));
+            return;
+        }
+        let entry = self.add(None, Body::Approval(Approval { operation, reason: None, decision: None }));
+        self.requests.insert(entry, Request::Helper(reply));
+        if self.state() == SessionState::Working {
+            self.advance(SessionState::AwaitingApproval);
+        }
+    }
+
+    fn last_answer(&self) -> Option<String> {
+        self.line.view.entries.iter().rev().find_map(|entry| match &entry.body {
+            Body::Agent { text, .. } => text.clone(),
+            _ => None,
+        })
     }
 
     fn decide_job(&mut self, id: &str, command: &str, decision: Decision) -> Result<String, Failure> {
@@ -982,13 +1039,15 @@ impl Runner {
         });
     }
 
-    // Nothing may look unfinished once the turn is over. Only a job goes on without its agent.
+    // Nothing may look unfinished once the turn is over. Only jobs and helpers go on without the agent.
     fn settle(&mut self, sent: Delivery) {
         for mut entry in self.line.view.entries.clone().into_iter().rev().take(200) {
             if let Body::User { delivery: d @ Delivery::Pending, .. } = &mut entry.body {
                 *d = sent;
                 self.store(entry);
-            } else if job_of(&entry).is_some() && matches!(entry.body, Body::Command { progress: Progress::Running, .. }) {
+            } else if matches!(entry.body, Body::Helper { .. })
+                || job_of(&entry).is_some() && matches!(entry.body, Body::Command { progress: Progress::Running, .. })
+            {
                 continue;
             } else if entry.body.abandon() {
                 self.store(entry);
@@ -1010,6 +1069,20 @@ impl Runner {
             Err(error) => tracing::error!(session = %self.session.borrow().id, %error, "refused transition"),
         }
     }
+}
+
+// Lines that begin with > are quoted from a document, so they are not the words of the user.
+fn said(entries: &[Entry], quote: &str) -> Option<(String, Option<String>)> {
+    let plain = |text: &str| text.lines().filter(|l| !l.starts_with('>')).flat_map(str::split_whitespace).collect::<Vec<_>>().join(" ");
+    let quote = plain(quote);
+    let holds = |entry: &Entry| matches!(&entry.body, Body::User { text, .. } if !quote.is_empty() && plain(text).contains(&quote));
+    let at = entries.iter().rposition(holds)?;
+    let Body::User { text, .. } = &entries[at].body else { return None };
+    let question = entries[..at].iter().rev().take_while(|e| !matches!(e.body, Body::User { .. })).find_map(|e| match &e.body {
+        Body::Agent { text, .. } => text.clone(),
+        _ => None,
+    });
+    Some((text.clone(), question))
 }
 
 fn notice(code: &str, detail: String) -> Entry {
@@ -1059,5 +1132,23 @@ async fn until(end: Option<Instant>) {
     match end {
         Some(end) => sleep_until(end).await,
         None => std::future::pending().await,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_words_of_the_user_count_as_said() {
+        let entry = |body| Entry { id: EntryId(new_id()), source: None, body };
+        let agent = |text: &str| entry(Body::Agent { text: Some(text.into()), finished: true });
+        let user = |text: &str| entry(Body::User { text: text.into(), delivery: Delivery::Delivered });
+        let entries = [agent("Tabs or spaces?"), user("Spaces,\n always.\n\n> Tabs are fine."), agent("Noted. Tabs are gone."), user("Thanks")];
+        let (response, question) = said(&entries, "Spaces, always.").unwrap();
+        assert!(response.starts_with("Spaces,") && question.as_deref() == Some("Tabs or spaces?"));
+        for quote in ["Tabs are fine.", "> Tabs are fine.", "Tabs are gone.", " "] {
+            assert!(said(&entries, quote).is_none(), "{quote}");
+        }
     }
 }

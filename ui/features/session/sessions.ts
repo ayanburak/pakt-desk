@@ -55,7 +55,14 @@ export function useSessions(project: string, listen: Listen) {
   );
 
   useEffect(() => {
+    // A session that works is followed from the start, it may be waiting for an answer.
+    const follow = (sessions: Session[]) =>
+      sessions.filter((s) => ACTIVE.includes(s.state) && !current.current[s.id]).forEach((s) => void attach(s.id));
     const stop = listen((all) => {
+      // An agent can start a helper without any wish from this window.
+      if (all.some((event) => event.about === "sessions" && event.project === project)) {
+        refresh().then(follow, (e) => setError(toError(e)));
+      }
       const events = all.filter((event) => event.about === "session");
       const touched = new Set(events.map((event) => event.session));
       for (const session of touched) {
@@ -71,12 +78,9 @@ export function useSessions(project: string, listen: Listen) {
       }
       if (events.some((event) => event.change.type === "state")) refresh().catch((e) => setError(toError(e)));
     });
-    // A session that works is followed from the start, it may be waiting for an answer.
-    refresh()
-      .then((sessions) => sessions.filter((s) => ACTIVE.includes(s.state)).forEach((s) => void attach(s.id)))
-      .catch((e) => setError(toError(e)));
+    refresh().then(follow, (e) => setError(toError(e)));
     return stop;
-  }, [listen, refresh, attach, put]);
+  }, [project, listen, refresh, attach, put]);
 
   const act = useCallback(
     async (request: Request) => {

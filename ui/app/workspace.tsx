@@ -6,6 +6,8 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useDecisions } from "../features/decision/decisions";
+import { DecisionsView } from "../features/decision/view";
 import type { Selection } from "../features/document/editor";
 import { DocumentList, useDocuments } from "../features/document/list";
 import { forgetPlace } from "../features/document/places";
@@ -16,16 +18,16 @@ import { Question, type Spot } from "../features/session/question";
 import { type Quote, withQuote } from "../features/session/quote";
 import { useSessions } from "../features/session/sessions";
 import { StartSession } from "../features/session/start";
-import type { ErrorInfo, Project, Session } from "../shared/contract";
+import type { ErrorInfo, Project } from "../shared/contract";
 import { type Listen, openAddress, toError } from "../shared/core";
 import { FollowLink } from "../shared/markdown";
 import { useMemory } from "../shared/memory";
 import { Problem } from "../shared/problem";
 import { Split } from "../shared/split";
 import { text } from "../shared/text";
-import { TOOL_NAMES } from "../shared/tools";
 import { goalOf } from "./links";
-import { GIT, Tabs } from "./tabs";
+import { DECISIONS, GIT, Tabs } from "./tabs";
+import { SessionTree } from "./tree";
 
 type Aside = { quote: Quote | null; spot: Spot | null; session: string | null };
 
@@ -37,6 +39,7 @@ const SMALL = "(max-width: 720px)";
 export function Workspace({ project, listen, onClose }: { project: Project; listen: Listen; onClose: () => void }) {
   const { list, models, error, dismiss, attach, act, start } = useSessions(project.id, listen);
   const documents = useDocuments(project.id, listen);
+  const decisions = useDecisions(project.id, listen);
   const [tabs, setTabs] = useMemory<string[]>(`tabs:${project.id}`, []);
   const [front, setFront] = useMemory<string | null>(`tab:${project.id}`, null);
   const [unsaved, setUnsaved] = useState<Record<string, boolean>>({});
@@ -102,6 +105,13 @@ export function Workspace({ project, listen, onClose }: { project: Project; list
     else if (goal.to === "browser") openAddress(goal.address).catch((problem) => setLinkError(toError(problem)));
     else setLinkError({ code: "link_unsupported", detail: target, retry: false });
   };
+  // A passage goes to an agent that speaks with the user, never to a helper that happens to be open.
+  const hand = (passage: Quote) => {
+    setQuote(passage);
+    if (lead && chosen !== lead.id && !creating) setPicked(lead.id);
+    setShowTalk(true);
+  };
+  const waiting = decisions.list.filter((ruling) => ruling.state === "proposed").length;
   // A side question uses the account of the lead conversation, which the user already chose.
   const lead = leads.find((session) => session.id === chosen) ?? leads[0];
   const asked = list.find((session) => session.id === aside?.session) ?? lead;
@@ -121,10 +131,11 @@ export function Workspace({ project, listen, onClose }: { project: Project; list
     if (await act({ method: "close_project", project: project.id })) onClose();
   };
 
-  const problem = error ?? documents.error ?? linkError;
+  const problem = error ?? documents.error ?? decisions.error ?? linkError;
   const forget = () => {
     dismiss();
     documents.dismiss();
+    decisions.dismiss();
     setLinkError(null);
   };
   const columns = [showNav && `${navWidth}px 1px`, "minmax(0, 1fr)", showTalk && `1px ${talkWidth}px`]
@@ -150,16 +161,21 @@ export function Workspace({ project, listen, onClose }: { project: Project; list
               <button type="button" aria-pressed={current === GIT} onClick={() => open(GIT)}>
                 {text("git.title")}
               </button>
+              <button type="button" aria-pressed={current === DECISIONS} onClick={() => open(DECISIONS)}>
+                {waiting > 0 ? text("decisions.waiting", { count: String(waiting) }) : text("decisions.title")}
+              </button>
               <h2>{text("documents.title")}</h2>
               {documents.list && (
                 <DocumentList list={documents.list} current={current} unsaved={unsaved} onOpen={open} />
               )}
               <h2>{text("sessions.title")}</h2>
-              <SessionList
+              <SessionTree
                 list={leads}
+                all={list}
                 current={chosen}
                 stateOf={(s) => models[s.id]?.state ?? s.state}
                 onPick={pick}
+                onStop={(session) => void act({ method: "stop", session })}
               />
               <button
                 type="button"
@@ -173,7 +189,7 @@ export function Workspace({ project, listen, onClose }: { project: Project; list
               {questions.length > 0 && (
                 <>
                   <h2>{text("questions.title")}</h2>
-                  <SessionList
+                  <SessionTree
                     list={questions}
                     current={aside?.session ?? null}
                     stateOf={(s) => models[s.id]?.state ?? s.state}
@@ -199,6 +215,15 @@ export function Workspace({ project, listen, onClose }: { project: Project; list
           {tabs.length > 0 && <Tabs tabs={tabs} current={current} unsaved={unsaved} onPick={setFront} onClose={shut} />}
           {current === GIT ? (
             <GitView project={project.id} listen={listen} onOpen={open} />
+          ) : current === DECISIONS ? (
+            <DecisionsView
+              list={decisions.list}
+              edits={decisions.edits}
+              onEdit={decisions.edit}
+              onSettle={decisions.settle}
+              onOpen={open}
+              onSource={pick}
+            />
           ) : current ? (
             <DocumentView
               key={current}
@@ -207,10 +232,7 @@ export function Workspace({ project, listen, onClose }: { project: Project; list
               listen={listen}
               onDirty={onDirty}
               onAsk={(selection) => setAside({ quote: passage(selection), spot: selection, session: null })}
-              onSend={(selection) => {
-                setQuote(passage(selection));
-                setShowTalk(true);
-              }}
+              onSend={(selection) => hand(passage(selection))}
               onFollow={(target) => follow(target, current)}
             />
           ) : (
@@ -236,6 +258,7 @@ export function Workspace({ project, listen, onClose }: { project: Project; list
                   about={list.find((session) => session.id === model.session)}
                   quote={quote}
                   onQuoteUsed={() => setQuote(null)}
+                  onOpen={pick}
                 />
               ) : (
                 !chosen && (
@@ -272,34 +295,14 @@ export function Workspace({ project, listen, onClose }: { project: Project; list
           waiting={aside.session !== null}
           act={act}
           onAsk={askAside}
+          onHand={(answer) => {
+            hand({ path: null, text: answer });
+            setAside(null);
+          }}
           onClose={() => setAside(null)}
         />
       )}
     </FollowLink>
-  );
-}
-
-type SessionListProps = {
-  list: Session[];
-  current: string | null;
-  stateOf: (session: Session) => Session["state"];
-  onPick: (session: string) => void;
-};
-
-function SessionList({ list, current, stateOf, onPick }: SessionListProps) {
-  return (
-    <ul className="list">
-      {list.map((session) => (
-        <li key={session.id}>
-          <button type="button" aria-current={session.id === current || undefined} onClick={() => onPick(session.id)}>
-            <span>{session.title || text("sessions.untitled")}</span>
-            <small>
-              {TOOL_NAMES[session.tool]} · {session.origin ?? text(`state.${stateOf(session)}`)}
-            </small>
-          </button>
-        </li>
-      ))}
-    </ul>
   );
 }
 

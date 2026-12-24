@@ -8,7 +8,7 @@
 // NOTE: An event is applied only when it follows the last one. A gap marks the model as broken
 // and the session is loaded again, so a lost event can never stay unnoticed.
 
-import type { Cursor, Entry, Leftover, Response, SessionEvent, SessionState } from "../../shared/contract";
+import type { Cursor, Entry, Fill, Leftover, Response, SessionEvent, SessionState } from "../../shared/contract";
 
 export type Tool = { name: string; failed: boolean };
 
@@ -18,6 +18,8 @@ export type Model = {
   state: SessionState;
   entries: Entry[];
   leftovers: Leftover[];
+  /** Missing until the tool has reported it. */
+  fill: Fill | null;
   tools: Tool[];
   broken: boolean;
 };
@@ -31,6 +33,13 @@ export function begin(session: string, reply: Attached, old: Model | null): Mode
     : old && { ...old, broken: false };
   if (!base) throw new Error("the core sent no view to a new client");
   return apply(base, reply.missed);
+}
+
+/** Returns the last answer of the agent once its turn is over. */
+export function lastAnswer({ state, entries }: Model): string | null {
+  if (state !== "ready") return null;
+  const last = entries.findLast(({ body }) => body.kind === "agent" && body.text !== null);
+  return last?.body.kind === "agent" ? last.body.text : null;
 }
 
 /** Applies events in order and returns a new model. Unchanged entries keep their identity. */
@@ -51,6 +60,7 @@ export function apply(model: Model, events: SessionEvent[]): Model {
     next.cursor = { ...next.cursor, seq };
     if (change.type === "state") next.state = change.state;
     else if (change.type === "leftovers") next.leftovers = change.leftovers;
+    else if (change.type === "filled") next.fill = change.fill;
     else if (change.type === "tool") {
       const others = next.tools.filter((tool) => tool.name !== change.name);
       next.tools =

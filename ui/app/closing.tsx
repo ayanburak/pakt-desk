@@ -15,6 +15,8 @@ import { TOOL_NAMES } from "../shared/tools";
 // A core that does not answer must not keep the window open.
 const PATIENCE = 3000;
 
+const WORKING: Session["state"][] = ["starting", "working", "awaiting_approval", "awaiting_quota", "handing_off"];
+
 type Question = { sessions: Session[]; answer: (close: boolean) => void };
 
 /** Waits for the window to close and asks only when an agent still works. */
@@ -46,6 +48,8 @@ export function Closing() {
   }, [question]);
 
   if (!question) return null;
+  // A session that is here without working only has long jobs left.
+  const working = question.sessions.some((session) => WORKING.includes(session.state));
   const finish = (close: boolean) => {
     question.answer(close);
     setQuestion(null);
@@ -66,19 +70,20 @@ export function Closing() {
         if (!stopping) finish(false);
       }}
     >
-      <h1 id="closing-title">{text("closing.title")}</h1>
+      <h1 id="closing-title">{text(working ? "closing.title" : "closing.jobs")}</h1>
       <ul>
         {question.sessions.map((session) => (
           <li key={session.id}>
             {session.title || text("sessions.untitled")}
             <small>
               {" "}
-              {TOOL_NAMES[session.tool]} · {text(`state.${session.state}`)}
+              {TOOL_NAMES[session.tool]} ·{" "}
+              {WORKING.includes(session.state) ? text(`state.${session.state}`) : text("closing.job")}
             </small>
           </li>
         ))}
       </ul>
-      <p className="soft">{text("closing.text")}</p>
+      <p className="soft">{text(working ? "closing.text" : "closing.jobsText")}</p>
       <div className="choices">
         <button type="button" className="primary" disabled={stopping} onClick={() => finish(true)}>
           {text("closing.continue")}

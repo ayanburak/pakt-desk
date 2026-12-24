@@ -11,6 +11,9 @@ import { text } from "../shared/text";
 /** The tab of the repository. No file path begins like this. */
 export const GIT = "//git";
 
+/** The tab of the project decisions. */
+export const DECISIONS = "//decisions";
+
 type Props = {
   tabs: string[];
   current: string | null;
@@ -19,7 +22,8 @@ type Props = {
   onClose: (tab: string) => void;
 };
 
-const nameOf = (tab: string) => (tab === GIT ? "Git" : tab.slice(tab.lastIndexOf("/") + 1));
+const nameOf = (tab: string) =>
+  tab === GIT ? "Git" : tab === DECISIONS ? text("decisions.title") : tab.slice(tab.lastIndexOf("/") + 1);
 
 /** Shows the tabs. The arrow keys move between them and Delete closes one. */
 export function Tabs({ tabs, current, unsaved, onPick, onClose }: Props) {

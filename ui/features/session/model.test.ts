@@ -9,7 +9,7 @@ const start = () =>
     {
       type: "attached",
       cursor: { stream: "x", seq: 5 },
-      view: { state: "working", entries: [answer("Hel")], leftovers: [] },
+      view: { state: "working", entries: [answer("Hel")], leftovers: [], fill: null },
       missed: [],
     },
     null,

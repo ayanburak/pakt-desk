@@ -10,8 +10,8 @@
 // them in its history and a second copy would double the space.
 
 use application::Failure;
-use application::contracts::{AccountStore, CheckpointStore, Draft, DraftStore, ProjectStore, SessionStore};
-use domain::{Account, AccountId, Body, Checkpoint, Entry, EntryId, Project, ProjectId, Session, SessionId};
+use application::contracts::{AccountStore, CheckpointStore, Draft, DraftStore, ProjectStore, RulingStore, SessionStore};
+use domain::{Account, AccountId, Body, Checkpoint, Entry, EntryId, Project, ProjectId, Ruling, RulingId, Session, SessionId};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -47,6 +47,11 @@ CREATE TABLE drafts (path TEXT PRIMARY KEY, base TEXT, text TEXT NOT NULL, saved
     "ALTER TABLE sessions ADD COLUMN policy TEXT NOT NULL DEFAULT '{\"when\":\"ask\"}';
 ALTER TABLE sessions ADD COLUMN past TEXT NOT NULL DEFAULT '[]';
 CREATE TABLE checkpoints (session TEXT PRIMARY KEY REFERENCES sessions(id), body TEXT NOT NULL, saved TEXT NOT NULL) STRICT;",
+    "ALTER TABLE sessions ADD COLUMN parent TEXT;
+CREATE TABLE rulings (
+    id TEXT PRIMARY KEY, session TEXT NOT NULL, title TEXT NOT NULL, wording TEXT NOT NULL, document TEXT NOT NULL,
+    response TEXT NOT NULL, question TEXT, reason TEXT, replaces TEXT, state TEXT NOT NULL, proposed TEXT NOT NULL, settled TEXT
+) STRICT;",
 ];
 // Times are stored in UTC.
 const NOW: &str = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')";
@@ -187,16 +192,25 @@ impl SessionStore for Storage {
         let shared = self.project(project)?;
         let db = shared.lock().unwrap();
         let mut query = db
-            .prepare("SELECT id, source, title, state, approvals, kind, origin, tool, account, policy, past FROM sessions ORDER BY used DESC")
+            .prepare("SELECT id, source, title, state, approvals, kind, origin, tool, account, policy, past, parent FROM sessions ORDER BY used DESC")
             .map_err(failed)?;
         let rows = query
             .query_map([], |r| {
                 let words = (r.get::<_, String>(3)?, r.get::<_, String>(4)?, r.get::<_, String>(5)?, r.get::<_, String>(7)?);
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?, words, r.get(6)?, r.get::<_, Option<String>>(8)?, (r.get::<_, String>(9)?, r.get::<_, String>(10)?)))
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    words,
+                    r.get(6)?,
+                    r.get::<_, Option<String>>(8)?,
+                    (r.get::<_, String>(9)?, r.get::<_, String>(10)?),
+                    r.get::<_, Option<String>>(11)?,
+                ))
             })
             .map_err(failed)?;
         rows.map(|row| {
-            let (id, source, title, (state, approvals, kind, tool), origin, account, (policy, past)) = row.map_err(failed)?;
+            let (id, source, title, (state, approvals, kind, tool), origin, account, (policy, past), parent) = row.map_err(failed)?;
             Ok(Session {
                 id: SessionId(id),
                 project: project.clone(),
@@ -208,6 +222,7 @@ impl SessionStore for Storage {
                 approvals: serde_json::from_value(approvals.into()).map_err(failed)?,
                 kind: serde_json::from_value(kind.into()).map_err(failed)?,
                 origin,
+                parent: parent.map(SessionId),
                 policy: serde_json::from_str(&policy).map_err(failed)?,
                 past: serde_json::from_str(&past).map_err(failed)?,
             })
@@ -218,7 +233,7 @@ impl SessionStore for Storage {
     fn save_session(&self, session: &Session) -> Result<(), Failure> {
         let words = json!({ "state": session.state, "approvals": session.approvals, "kind": session.kind, "tool": session.tool });
         let text = format!(
-            "INSERT INTO sessions (id, source, title, state, approvals, kind, origin, tool, account, policy, past, created, used) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, {NOW}, {NOW}) ON CONFLICT(id) DO UPDATE SET source = ?2, title = ?3, state = ?4, tool = ?8, account = ?9, policy = ?10, past = ?11, used = {NOW}"
+            "INSERT INTO sessions (id, source, title, state, approvals, kind, origin, tool, account, policy, past, parent, created, used) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, {NOW}, {NOW}) ON CONFLICT(id) DO UPDATE SET source = ?2, title = ?3, state = ?4, tool = ?8, account = ?9, policy = ?10, past = ?11, used = {NOW}"
         );
         let shared = self.project(&session.project)?;
         let db = shared.lock().unwrap();
@@ -235,7 +250,8 @@ impl SessionStore for Storage {
                 word("tool", &words),
                 session.account.as_ref().map(|a| &a.0),
                 serde_json::to_string(&session.policy).map_err(failed)?,
-                serde_json::to_string(&session.past).map_err(failed)?
+                serde_json::to_string(&session.past).map_err(failed)?,
+                session.parent.as_ref().map(|p| &p.0)
             ],
         )
         .map(drop)
@@ -287,6 +303,60 @@ impl CheckpointStore for Storage {
     }
 }
 
+// --- Decisions ---
+
+impl RulingStore for Storage {
+    fn rulings(&self, project: &ProjectId) -> Result<Vec<Ruling>, Failure> {
+        let shared = self.project(project)?;
+        let db = shared.lock().unwrap();
+        let mut query = db
+            .prepare(
+                "SELECT id, session, title, wording, document, response, question, reason, replaces, state FROM rulings ORDER BY proposed DESC, rowid DESC",
+            )
+            .map_err(failed)?;
+        let rows = query
+            .query_map([], |r| {
+                let ruling = Ruling {
+                    id: RulingId(r.get(0)?),
+                    project: project.clone(),
+                    session: SessionId(r.get(1)?),
+                    title: r.get(2)?,
+                    wording: r.get(3)?,
+                    document: r.get(4)?,
+                    response: r.get(5)?,
+                    question: r.get(6)?,
+                    reason: r.get(7)?,
+                    replaces: r.get::<_, Option<String>>(8)?.map(RulingId),
+                    state: domain::RulingState::Proposed,
+                };
+                Ok((ruling, r.get::<_, String>(9)?))
+            })
+            .map_err(failed)?;
+        rows.map(|row| {
+            let (ruling, state) = row.map_err(failed)?;
+            Ok(Ruling { state: serde_json::from_value(state.into()).map_err(failed)?, ..ruling })
+        })
+        .collect()
+    }
+
+    fn save_rulings(&self, project: &ProjectId, rulings: &[Ruling]) -> Result<(), Failure> {
+        let text = format!(
+            "INSERT INTO rulings VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, {NOW}, NULL) ON CONFLICT(id) DO UPDATE SET title = ?3, wording = ?4, document = ?5, state = ?10, settled = {NOW}"
+        );
+        let shared = self.project(project)?;
+        let mut db = shared.lock().unwrap();
+        let change = db.transaction().map_err(failed)?;
+        for r in rulings {
+            let state = word("state", &json!({ "state": r.state }));
+            let replaces = r.replaces.as_ref().map(|old| &old.0);
+            change
+                .execute(&text, params![r.id.0, r.session.0, r.title, r.wording, r.document, r.response, r.question, r.reason, replaces, state])
+                .map_err(failed)?;
+        }
+        change.commit().map_err(failed)
+    }
+}
+
 // --- Drafts ---
 
 impl DraftStore for Storage {
@@ -332,6 +402,7 @@ mod tests {
             approvals: ApprovalMode::AskFirst,
             kind: SessionKind::Question,
             origin: Some("docs/a.md".into()),
+            parent: Some(SessionId("lead".into())),
             policy: QuotaPolicy::HandOff { order: AccountOrder::Listed, other_tools: true },
             past: vec![Leg { tool: Tool::Codex, account: None, source: "x".into() }],
         }

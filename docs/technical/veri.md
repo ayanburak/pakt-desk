@@ -21,8 +21,11 @@ Status — **Approved**
 | 13 | Unsaved text | Store unsaved text in the project database one second after an edit, never in the project folder. | This applies [quality decision 9](../product/gereksinimler.md) without adding files to the project. | Delegated |
 | 14 | Line endings | Keep the line endings of a file, including mixed ones. | A small edit must not change every other line. | Delegated |
 | 15 | Tool of a session | Store with each session which tool leads it, and treat earlier sessions as Codex sessions. | The history of a conversation can only be read with the tool that holds it. | Delegated |
+| 16 | Approved decisions | Write an approved decision into its document first and store the approval afterwards. | A crash in between leaves a proposal that can be approved again without a second copy of the text. | Delegated |
 
 Codex keeps no output for an interrupted command, so that output is gone after a core restart.
+
+A decision fills one section of its document, a second-level heading with the approved title and the approved text below it. The application finds it again by comparing the whole section, so the document needs no hidden marks. When the section reads differently, the decision is shown as changed and a replacement is refused until the text is restored.
 
 A save keeps the access rights of the file. Extended attributes and hard links are lost. Another program can still write in the few microseconds between the last comparison and the swap.
 

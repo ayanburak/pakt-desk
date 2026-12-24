@@ -12,13 +12,15 @@ mod account;
 mod continuity;
 mod entry;
 mod ids;
+mod ruling;
 mod session;
 
 pub use account::{Account, Usage, UsageWindow};
 pub use continuity::{AccountOrder, Checkpoint, Job, JobState, Leg, QuotaPolicy};
 pub use entry::{Approval, Body, Decision, Delivery, Entry, Operation, Progress};
-pub use ids::{AccountId, EntryId, ProjectId, SessionId};
-pub use session::{ApprovalMode, InvalidTransition, Session, SessionKind, SessionState, Tool};
+pub use ids::{AccountId, EntryId, ProjectId, RulingId, SessionId};
+pub use ruling::{Ruling, RulingState};
+pub use session::{ApprovalMode, Fill, InvalidTransition, Session, SessionKind, SessionState, Tool};
 
 /// A folder the user works in.
 #[derive(Debug, Clone, PartialEq, Eq)]

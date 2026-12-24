@@ -51,7 +51,7 @@ def message(block):
         send(type="stream_event", event={"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}}, parent_tool_use_id=None)
         for letter in block["text"]:
             send(type="stream_event", event={"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": letter}}, parent_tool_use_id=None)
-    whole = {"id": mid, "role": "assistant", "content": [block]}
+    whole = {"id": mid, "role": "assistant", "model": "stand-in", "content": [block], "usage": {"input_tokens": 500, "output_tokens": 100}}
     send(type="assistant", message=whole, parent_tool_use_id=None)
     keep(type="assistant", message=whole)
 
@@ -96,7 +96,7 @@ def turn(said):
     else:
         message({"type": "text", "text": "You said: " + text})
     failed = stop.is_set()
-    send(type="result", subtype="error_during_execution" if failed else "success", is_error=failed)
+    send(type="result", subtype="error_during_execution" if failed else "success", is_error=failed, modelUsage={"stand-in": {"contextWindow": 10000}})
 
 
 for line in sys.stdin:

@@ -5,6 +5,7 @@
 
 use crate::contracts::{Access, Adapters, Bridge, Capabilities, CheckpointStore, JobHost, ProcessHost, SessionStore};
 use crate::jobs::{self, Keys};
+use crate::news::News;
 use crate::runner::{self, Handle, Order, Tools};
 use crate::timeline::{Attached, Cursor};
 use crate::{Accounts, Failure, Workspace, new_id};
@@ -22,7 +23,8 @@ const LOOK: Duration = Duration::from_millis(200);
 /// Entry point for everything a client can do with a session.
 pub struct Sessions {
     workspace: Arc<Workspace>,
-    tools: Arc<Tools>,
+    pub(crate) tools: Arc<Tools>,
+    pub(crate) news: News,
     running: Mutex<HashMap<SessionId, Handle>>,
     // Side questions run in this empty folder, so no project file or instruction reaches them.
     aside: String,
@@ -36,8 +38,9 @@ pub struct Outside {
     pub accounts: Arc<Accounts>,
     pub processes: Arc<dyn ProcessHost>,
     pub jobs: Arc<dyn JobHost>,
-    /// Without it agents work without jobs.
+    /// Without it agents cannot reach the core.
     pub bridge: Option<Bridge>,
+    pub news: News,
 }
 
 /// What a client wants to start.
@@ -53,9 +56,9 @@ pub struct NewSession {
 impl Sessions {
     /// aside is an empty folder for side questions.
     pub fn new(workspace: Arc<Workspace>, outside: Outside, aside: String) -> Self {
-        let Outside { store, checkpoints, adapters, accounts, processes, jobs, bridge } = outside;
+        let Outside { store, checkpoints, adapters, accounts, processes, jobs, bridge, news } = outside;
         let tools = Tools { store, checkpoints, adapters, accounts, processes, jobs, keys: Arc::new(Keys::new(bridge)) };
-        Sessions { workspace, tools: Arc::new(tools), running: Mutex::default(), aside }
+        Sessions { workspace, tools: Arc::new(tools), news, running: Mutex::default(), aside }
     }
 
     /// Lists the sessions of an open project, the most recently used first.
@@ -130,6 +133,15 @@ impl Sessions {
 
     /// Creates a session and starts its agent. The project must be trusted.
     pub fn start(&self, project: &ProjectId, new: NewSession) -> Result<Session, Failure> {
+        // A helper needs a parent and the approval of the user, which this way does not ask for.
+        if new.kind == SessionKind::Helper {
+            return Err(Failure::safe("helper_not_allowed", "only an agent can ask for a helper"));
+        }
+        self.create(project, new, None, String::new())
+    }
+
+    // Without a title the session is named after its first message.
+    pub(crate) fn create(&self, project: &ProjectId, new: NewSession, parent: Option<SessionId>, title: String) -> Result<Session, Failure> {
         let project = self.workspace.trusted(project)?;
         if let Some(id) = &new.account
             && self.tools.accounts.get(id)?.tool != new.tool
@@ -142,11 +154,12 @@ impl Sessions {
             tool: new.tool,
             account: new.account,
             source: None,
-            title: String::new(),
+            title: title.chars().take(runner::TITLE).collect(),
             state: SessionState::Starting,
             approvals: new.approvals,
             kind: new.kind,
             origin: new.origin,
+            parent,
             policy: QuotaPolicy::default(),
             past: Vec::new(),
         };
@@ -264,10 +277,27 @@ impl Sessions {
         self.tools.jobs.stop(session, id);
     }
 
-    fn changing(&self, key: &str) -> Result<SessionId, Failure> {
+    pub(crate) fn changing(&self, key: &str) -> Result<SessionId, Failure> {
         match self.tools.keys.check(key)? {
             (session, Access::Normal) => Ok(session),
             _ => Err(Failure::safe("job_not_allowed", "during a check jobs can only be read")),
+        }
+    }
+
+    pub(crate) fn open_session(&self, id: &SessionId) -> Result<Session, Failure> {
+        self.running.lock().unwrap().get(id).map(|h| h.session.borrow().clone()).ok_or_else(unknown)
+    }
+
+    /// Lists the open helpers of a session.
+    pub(crate) fn children(&self, parent: &SessionId) -> Vec<Session> {
+        self.running.lock().unwrap().values().map(|h| h.session.borrow().clone()).filter(|s| s.parent.as_ref() == Some(parent)).collect()
+    }
+
+    // For news that nobody waits for. A session that is gone needs none.
+    pub(crate) async fn post(&self, id: &SessionId, order: Order) {
+        let orders = self.running.lock().unwrap().get(id).map(|h| h.orders.clone());
+        if let Some(orders) = orders {
+            let _ = orders.send(order).await;
         }
     }
 
@@ -276,7 +306,7 @@ impl Sessions {
     }
 
     // The lock is released before waiting, a slow session never blocks the others.
-    async fn order<T>(&self, id: &SessionId, make: impl FnOnce(oneshot::Sender<T>) -> Order) -> Result<T, Failure> {
+    pub(crate) async fn order<T>(&self, id: &SessionId, make: impl FnOnce(oneshot::Sender<T>) -> Order) -> Result<T, Failure> {
         let orders = self.running.lock().unwrap().get(id).map(|h| h.orders.clone()).ok_or_else(unknown)?;
         let (tx, rx) = oneshot::channel();
         orders.send(make(tx)).await.map_err(|_| unknown())?;

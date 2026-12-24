@@ -10,7 +10,7 @@ import type { Request, Tool } from "../../shared/contract";
 import { text } from "../../shared/text";
 import { TOOL_NAMES } from "../../shared/tools";
 import { Conversation } from "./conversation";
-import type { Model } from "./model";
+import { lastAnswer, type Model } from "./model";
 import { Passage, type Quote } from "./quote";
 
 /** Where the window appears, measured from the corner of the page. */
@@ -26,6 +26,8 @@ type Props = {
   waiting: boolean;
   act: (request: Request) => Promise<boolean>;
   onAsk: (question: string) => Promise<void>;
+  /** Puts the answer into the message field of the lead conversation. */
+  onHand?: (answer: string) => void;
   onClose: () => void;
 };
 
@@ -33,7 +35,7 @@ const WIDTH = 440;
 const HEIGHT = 460;
 
 /** Asks a question and continues it in the same window. */
-export function Question({ quote, spot, tool, model, waiting, act, onAsk, onClose }: Props) {
+export function Question({ quote, spot, tool, model, waiting, act, onAsk, onHand, onClose }: Props) {
   const [draft, setDraft] = useState("");
   const [asking, setAsking] = useState(false);
   const box = useRef<HTMLElement>(null);
@@ -59,6 +61,7 @@ export function Question({ quote, spot, tool, model, waiting, act, onAsk, onClos
       void submit();
     }
   };
+  const answer = model && lastAnswer(model);
   const left = Math.max(12, Math.min(spot?.x ?? innerWidth, innerWidth - WIDTH - 12));
   const top = Math.max(12, Math.min(spot?.y ?? innerHeight, innerHeight - HEIGHT - 12));
 
@@ -81,7 +84,14 @@ export function Question({ quote, spot, tool, model, waiting, act, onAsk, onClos
         </button>
       </header>
       {model ? (
-        <Conversation key={model.session} model={model} act={act} />
+        <>
+          <Conversation key={model.session} model={model} act={act} />
+          {answer && onHand && (
+            <button type="button" className="hand" onClick={() => onHand(answer)}>
+              {text("questions.hand")}
+            </button>
+          )}
+        </>
       ) : waiting ? (
         <p className="soft">{text("documents.loading")}</p>
       ) : (

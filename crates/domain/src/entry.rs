@@ -3,7 +3,7 @@
 //!
 //! description: One visible step of a conversation, such as a message, a command or an approval.
 
-use crate::EntryId;
+use crate::{EntryId, SessionId, Tool};
 use serde::{Deserialize, Serialize};
 
 /// One step of a conversation.
@@ -56,6 +56,13 @@ pub enum Body {
         progress: Progress,
         detail: String,
     },
+    /// Another agent works on a part of the task in a session of its own.
+    Helper {
+        session: SessionId,
+        account: String,
+        task: String,
+        progress: Progress,
+    },
 }
 
 /// Whether the AI tool received a message.
@@ -102,6 +109,12 @@ pub enum Operation {
     Files {
         paths: Vec<String>,
     },
+    /// Another agent is started for a part of the task.
+    Helper {
+        account: String,
+        tool: Tool,
+        task: String,
+    },
     /// Any other step of the tool, such as opening a web page.
     Other {
         name: String,
@@ -131,7 +144,8 @@ impl Body {
             Body::Command { progress: p @ Progress::Waiting, .. } | Body::Files { progress: p @ Progress::Waiting, .. } => *p = Progress::Declined,
             Body::Command { progress: p @ Progress::Running, .. }
             | Body::Files { progress: p @ Progress::Running, .. }
-            | Body::Handoff { progress: p @ Progress::Running, .. } => *p = Progress::Unknown,
+            | Body::Handoff { progress: p @ Progress::Running, .. }
+            | Body::Helper { progress: p @ Progress::Running, .. } => *p = Progress::Unknown,
             Body::Approval(Approval { decision: d @ None, .. }) => *d = Some(Decision::Expired),
             _ => return false,
         }

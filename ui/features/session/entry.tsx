@@ -10,11 +10,15 @@ import type { Decision, Entry, Operation } from "../../shared/contract";
 import { Markdown } from "../../shared/markdown";
 import { Problem } from "../../shared/problem";
 import { text } from "../../shared/text";
+import { TOOL_NAMES } from "../../shared/tools";
 
 export type OnAnswer = (entry: string, accept: boolean) => void;
 
 /** Stops a job. A context keeps it out of the comparison that decides whether a step is drawn again. */
 export const StopJob = createContext<(job: string) => void>(() => {});
+
+/** Opens the conversation of a helper. */
+export const OpenSession = createContext<(session: string) => void>(() => {});
 
 /** Draws an entry. A step whose entry did not change is not drawn again. */
 export const Step = memo(function Step({ entry, onAnswer }: { entry: Entry; onAnswer: OnAnswer }) {
@@ -85,10 +89,33 @@ export const Step = memo(function Step({ entry, onAnswer }: { entry: Entry; onAn
           )}
         </div>
       );
+    case "helper":
+      return (
+        <div className={`step ${body.progress}`}>
+          <div className="row">
+            <span>{body.account ? text("helper.step", { account: body.account }) : text("helper.sameAccount")}</span>
+            <small>{text(`helper.${body.progress}`)}</small>
+          </div>
+          <details>
+            <summary>{text("helper.task")}</summary>
+            <Markdown text={body.task} />
+          </details>
+          <Follow session={body.session} />
+        </div>
+      );
     case "notice":
       return <Problem code={body.code} detail={body.detail} />;
   }
 });
+
+function Follow({ session }: { session: string }) {
+  const open = useContext(OpenSession);
+  return (
+    <button type="button" className="link" onClick={() => open(session)}>
+      {text("helper.open")}
+    </button>
+  );
+}
 
 // A job goes on without its agent, so it needs its own way to end.
 function Running({ job }: { job: string }) {
@@ -122,6 +149,17 @@ function Approval({ id, operation, reason, decision, onAnswer }: ApprovalProps) 
       {operation.type === "command" && <pre>{operation.command}</pre>}
       {operation.type === "files" && <Paths paths={operation.paths} />}
       {operation.type === "other" && <pre>{`${operation.name}\n${operation.detail}`.trim()}</pre>}
+      {operation.type === "helper" && (
+        <>
+          <p>{[TOOL_NAMES[operation.tool], operation.account].filter(Boolean).join(" · ")}</p>
+          <pre>{operation.task}</pre>
+          <p className="soft">{text("helper.cost")}</p>
+          {/* The only tool that changes files without asking. */}
+          {operation.tool === "antigravity" && (
+            <p className="soft">{text("tools.files", { tool: TOOL_NAMES.antigravity })}</p>
+          )}
+        </>
+      )}
       {operation.type === "command" && operation.folder && (
         <p className="soft">
           {text("approval.folder")} {operation.folder}

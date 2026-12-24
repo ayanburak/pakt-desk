@@ -22,6 +22,7 @@ use application::contracts::{
     UsageReader,
 };
 use async_trait::async_trait;
+use domain::Fill;
 use domain::{ApprovalMode, Decision, EntryId, Operation, Progress, SessionKind, Tool, Usage, UsageWindow};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
@@ -96,7 +97,7 @@ impl Claude {
             command.envs(bridge.variables.iter().map(|(name, value)| (name, value)));
             let servers = json!({ "mcpServers": { "desk": { "command": bridge.program, "args": bridge.arguments } } });
             // The core asks the user itself before it starts a job.
-            let tools = if looks { "mcp__desk__list_jobs,mcp__desk__wait_for_job" } else { "mcp__desk" };
+            let tools = if looks { "mcp__desk__list_jobs,mcp__desk__wait_for_job,mcp__desk__list_decisions" } else { "mcp__desk" };
             command.args(["--mcp-config", &servers.to_string(), "--allowedTools", tools]);
         }
         if looks {
@@ -299,7 +300,8 @@ async fn listen(mut inbox: mpsc::Receiver<Value>, out: mpsc::Sender<AgentEvent>,
                     let _ = waiting.send(());
                 }
                 let stopped = link.stopping.swap(false, Ordering::SeqCst);
-                vec![AgentEvent::TurnEnded(if stopped { TurnEnd::Interrupted } else { reader.end(&message) })]
+                let end = AgentEvent::TurnEnded(if stopped { TurnEnd::Interrupted } else { reader.end(&message) });
+                reader.fill(&message).into_iter().chain([end]).collect()
             }
             _ => reader.read(&message, &link.declined.lock().unwrap()),
         };
@@ -364,6 +366,9 @@ struct Reader {
     commands: HashMap<String, String>,
     files: HashMap<String, Vec<String>>,
     limited: bool,
+    // The model of the last answer and the tokens it had in front of it.
+    model: String,
+    used: u64,
 }
 
 impl Reader {
@@ -387,6 +392,7 @@ impl Reader {
             Some("stream_event") => self.stream(&message["event"]).into_iter().collect(),
             Some("assistant") => {
                 self.begin(message["message"]["id"].as_str().unwrap_or_default());
+                self.count(&message["message"]);
                 message["message"]["content"].as_array().into_iter().flatten().filter_map(|block| self.block(block)).collect()
             }
             Some("user") => {
@@ -456,6 +462,22 @@ impl Reader {
         }
         let command = self.commands.remove(&item)?;
         Some(AgentEvent::CommandFinished { item, command, output: Some(plain(&block["content"])), progress, exit_code: None })
+    }
+
+    fn count(&mut self, answer: &Value) {
+        let parts = ["input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens"];
+        let used = parts.iter().filter_map(|part| answer["usage"][*part].as_u64()).sum();
+        if used > 0 {
+            (self.used, self.model) = (used, text(&answer["model"]).unwrap_or_default());
+        }
+    }
+
+    // The size of the memory comes with the end of a turn. Subagents may use other models, and the
+    // name can carry an addition such as [1m].
+    fn fill(&self, message: &Value) -> Option<AgentEvent> {
+        let models = message["modelUsage"].as_object()?;
+        let (_, model) = models.iter().find(|(name, _)| !self.model.is_empty() && name.starts_with(&self.model))?;
+        Some(AgentEvent::Filled(Fill { used: self.used, size: model["contextWindow"].as_u64().filter(|size| *size > 0)? }))
     }
 
     // The original record is logged in full, the message of a real exhausted quota is still unknown.
@@ -533,6 +555,19 @@ mod tests {
                 AgentEvent::Activity { item: "r".into(), label: "Read /p/b.md".into() },
             ]
         );
+    }
+
+    #[test]
+    fn the_memory_of_the_lead_model_is_measured() {
+        let mut reader = Reader::default();
+        let answer = |model: &str, parent: Value| {
+            let usage = json!({ "input_tokens": 5, "cache_read_input_tokens": 100, "cache_creation_input_tokens": 20, "output_tokens": 7 });
+            json!({ "type": "assistant", "parent_tool_use_id": parent, "message": { "id": "m", "model": model, "content": [], "usage": usage } })
+        };
+        read(&mut reader, &[answer("big", Value::Null), answer("small", json!("x"))]);
+        let end = json!({ "modelUsage": { "small": { "contextWindow": 200 }, "big[1m]": { "contextWindow": 1000 } } });
+        assert_eq!(reader.fill(&end), Some(AgentEvent::Filled(Fill { used: 132, size: 1000 })));
+        assert_eq!(reader.fill(&json!({ "type": "result" })), None);
     }
 
     #[test]

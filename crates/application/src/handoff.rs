@@ -185,7 +185,7 @@ impl Transfer {
             kind: self.session.kind,
             access: Access::ReadOnly,
             checked: false,
-            bridge: pass.bridge(),
+            bridge: pass.bridge(self.session.kind),
         };
         let connection = adapter.open(request).await?;
         let (link, mut events) = (connection.link, connection.events);

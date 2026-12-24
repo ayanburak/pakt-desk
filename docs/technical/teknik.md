@@ -101,6 +101,10 @@ The figures move by about 20 MB between runs because the engine frees memory at 
 
 `tools/measure.py` ran the M4 package five times on 2026-12-23. It opened in 0.42 to 0.53 seconds and used 202 to 203 MB at the trust question, with 0.02 percent idle processor use and a package of 6.0 MB. An earlier run on the same date had shown 159 MB. The version before M4 was therefore built again and both windows were measured in turn, four times each. It used 198 MB and M4 used 201 to 202 MB, so M4 itself adds about 4 MB. The rest comes from the state of the computer. The memory is counted as a share, so one likely cause is another program that uses the same web engine, which was not checked.
 
+## Coordination measurement
+
+`tools/measure.py` ran the M5 package five times on 2026-12-24. It opened in 0.41 to 0.99 seconds, with a median of 0.44 seconds, and used 166 to 169 MB at the trust question, with 0.28 percent idle processor use and a package of 6.1 MB. The lower memory is no proven improvement, because earlier versions moved by a similar amount with the state of the computer and were not measured again beside it.
+
 ## Required validation
 
 Repeat the measurements with a long conversation in the product, a terminal and a project index.

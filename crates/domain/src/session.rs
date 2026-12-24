@@ -24,6 +24,8 @@ pub struct Session {
     pub kind: SessionKind,
     /// Document the session was started from.
     pub origin: Option<String>,
+    /// The session whose agent asked for this helper.
+    pub parent: Option<SessionId>,
     pub policy: QuotaPolicy,
     /// Parts of the conversation other accounts hold, the oldest first.
     pub past: Vec<Leg>,
@@ -52,6 +54,15 @@ pub enum SessionKind {
     Lead,
     /// A side question that shares nothing with the lead conversation.
     Question,
+    /// Works on a task another agent gave it.
+    Helper,
+}
+
+/// How much of its working memory a conversation fills, as the tool reports it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Fill {
+    pub used: u64,
+    pub size: u64,
 }
 
 /// Who decides which operations need an approval.

@@ -9,8 +9,8 @@
 use crate::Failure;
 use async_trait::async_trait;
 use domain::{
-    Account, AccountId, ApprovalMode, Checkpoint, Decision, Entry, EntryId, Job, Leftover, Operation, Progress, Project, ProjectId, Session, SessionId,
-    SessionKind, Tool, Usage,
+    Account, AccountId, ApprovalMode, Checkpoint, Decision, Entry, EntryId, Fill, Job, Leftover, Operation, Progress, Project, ProjectId, Ruling, Session,
+    SessionId, SessionKind, Tool, Usage,
 };
 use std::collections::HashMap;
 use std::path::Path;
@@ -44,6 +44,14 @@ pub trait SessionStore: Send + Sync {
 pub trait CheckpointStore: Send + Sync {
     fn checkpoint(&self, session: &Session) -> Result<Option<Checkpoint>, Failure>;
     fn save_checkpoint(&self, session: &Session, checkpoint: &Checkpoint) -> Result<(), Failure>;
+}
+
+/// Keeps the decisions of every project with their history.
+pub trait RulingStore: Send + Sync {
+    /// Lists every decision, the newest first.
+    fn rulings(&self, project: &ProjectId) -> Result<Vec<Ruling>, Failure>;
+    /// Stores all of them or none.
+    fn save_rulings(&self, project: &ProjectId, rulings: &[Ruling]) -> Result<(), Failure>;
 }
 
 /// Keeps the accounts the user added.
@@ -171,7 +179,7 @@ pub struct OpenRequest {
     pub access: Access,
     /// The conversation began with a read-only check, which the tool may have remembered.
     pub checked: bool,
-    /// How the agent reaches the jobs of the core.
+    /// How the agent reaches the functions of the core.
     pub bridge: Option<Bridge>,
 }
 
@@ -264,6 +272,8 @@ pub enum AgentEvent {
         code: &'static str,
         detail: String,
     },
+    /// How full the working memory of the model is.
+    Filled(Fill),
     TurnEnded(TurnEnd),
     /// The tool process is gone.
     Closed {

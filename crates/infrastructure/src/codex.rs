@@ -23,6 +23,7 @@ use application::contracts::{
     UsageReader,
 };
 use async_trait::async_trait;
+use domain::Fill;
 use domain::{ApprovalMode, Decision, EntryId, Operation, Progress, SessionKind, Tool, Usage, UsageWindow};
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -297,6 +298,11 @@ fn translate(method: &str, params: &Value, files: &mut HashMap<String, Vec<Strin
             },
             detail: text(&params["error"]),
         }),
+        // The last request holds the whole conversation, the total only adds all requests up.
+        "thread/tokenUsage/updated" => {
+            let usage = &params["tokenUsage"];
+            Some(AgentEvent::Filled(Fill { used: usage["last"]["totalTokens"].as_u64()?, size: usage["modelContextWindow"].as_u64()? }))
+        }
         "warning" | "configWarning" => {
             Some(AgentEvent::Notice { code: "agent_warning", detail: text(&params["message"]).or_else(|| text(&params["summary"]))? })
         }
@@ -387,6 +393,8 @@ mod tests {
         assert_eq!(read(tool), Some(AgentEvent::ToolStartup { name: "blender".into(), status: ToolStatus::Starting, detail: None }));
         let strange = r#"{"method":"item/completed","params":{"item":{"type":"futureThing","id":"f"},"threadId":"t"}}"#;
         assert_eq!(read(strange), Some(AgentEvent::Activity { item: "f".into(), label: "futureThing".into() }));
+        let filled = r#"{"method":"thread/tokenUsage/updated","params":{"threadId":"t","turnId":"u","tokenUsage":{"total":{"totalTokens":900},"last":{"totalTokens":300},"modelContextWindow":1000}}}"#;
+        assert_eq!(read(filled), Some(AgentEvent::Filled(Fill { used: 300, size: 1000 })));
         assert_eq!(read(r#"{"method":"something/new","params":{}}"#), None);
     }
 

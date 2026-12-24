@@ -79,7 +79,7 @@ impl Home {
     async fn window(&self) -> Window {
         for _ in 0..200 {
             if let Ok((link, events)) = connect(&self.places()).await {
-                return Window { link, events, seen: Vec::new(), state: SessionState::Starting, leftovers: Vec::new(), cursor: None };
+                return Window { link, events, seen: Vec::new(), state: SessionState::Starting, leftovers: Vec::new(), fill: None, cursor: None };
             }
             sleep(Duration::from_millis(20)).await;
         }
@@ -105,6 +105,7 @@ struct Window {
     seen: Vec<Entry>,
     state: SessionState,
     leftovers: Vec<Leftover>,
+    fill: Option<Fill>,
     cursor: Option<Cursor>,
 }
 
@@ -154,6 +155,7 @@ impl Window {
             },
             Change::State { state } => self.state = state,
             Change::Leftovers { leftovers } => self.leftovers = leftovers,
+            Change::Filled { fill } => self.fill = Some(fill),
             Change::Tool { .. } => {}
             Change::Lost => panic!("the client was dropped"),
         }
@@ -171,6 +173,30 @@ impl Window {
         if timeout(LIMIT, wait).await.is_err() {
             panic!("waited too long for {what}, state {:?}, entries {:#?}", self.state, self.seen);
         }
+    }
+
+    // Waits for news that belongs to no session.
+    async fn hear(&mut self, wanted: &Event) {
+        let wait = async {
+            loop {
+                match self.events.recv().await.expect("the core closed the connection") {
+                    Event::Session(event) => self.apply(event),
+                    event if event == *wanted => return,
+                    _ => {}
+                }
+            }
+        };
+        timeout(LIMIT, wait).await.expect("the news did not arrive");
+    }
+
+    async fn decisions(&self, project: &str) -> Vec<Ruling> {
+        let Response::Decisions { decisions } = self.ask(Request::ListDecisions { project: project.into() }).await else { panic!() };
+        decisions
+    }
+
+    async fn sessions(&self, project: &str) -> Vec<Session> {
+        let Response::Sessions { sessions } = self.ask(Request::ListSessions { project: project.into() }).await else { panic!() };
+        sessions
     }
 
     async fn say(&mut self, session: &str, text: &str) {
@@ -331,7 +357,7 @@ async fn work_continues_without_a_window() {
     window.say(&session, "stream 400").await;
     window.until("some text", |w| w.answers().iter().any(|a| a.contains("part 5 "))).await;
     // The answer takes eight seconds, which is longer than an idle core would wait.
-    let Window { seen, state, leftovers, cursor, link, events } = window;
+    let Window { seen, state, leftovers, cursor, link, events, .. } = window;
     drop((link, events));
     sleep(Duration::from_secs(6)).await;
     let mut window = Window { seen, state, leftovers, cursor: cursor.clone(), ..home.window().await };
@@ -860,6 +886,146 @@ async fn a_job_survives_a_handoff_and_the_end_of_the_core() {
     std::fs::write(home.project().join("go"), "").unwrap();
     window.until("the end of the job", |w| job(w).is_some_and(|j| j.1 == Progress::Completed && j.2 == "end\n")).await;
     assert_eq!(std::fs::read_to_string(home.project().join("starts")).unwrap(), "run\n");
+}
+
+// --- Decisions and helpers ---
+
+// Lets the agent call a tool with several fields and returns what it was told.
+async fn call(home: &Home, window: &mut Window, session: &str, name: &str, fields: &str) -> String {
+    std::fs::write(home.project().join("fields.json"), fields).unwrap();
+    let before = window.answers().len();
+    window.say(session, &format!("tool {name} @fields.json")).await;
+    window.until("the answer", |w| w.state == SessionState::Ready && w.answers().len() > before).await;
+    window.answers().last().unwrap().to_string()
+}
+
+#[tokio::test]
+async fn a_decision_counts_only_with_the_words_and_the_approval_of_the_user() {
+    let mut home = Home::new();
+    home.start();
+    let mut window = home.window().await;
+    let project = home.open(&window).await;
+    let session = window.begin(&project, ApprovalMode::ToolSettings).await;
+    window.ask(Request::WatchDocuments { project: project.clone() }).await;
+    window.say(&session, "Use four spaces, please.").await;
+    window.until("the answer", |w| w.state == SessionState::Ready && w.answers().len() == 1).await;
+    let propose = |quote: &str, wording: &str, replaces: &str| {
+        format!(r#"{{"title":"Indent","wording":"{wording}","quote":"{quote}","document":"rules.md","replaces":"{replaces}"}}"#)
+    };
+    let refused = call(&home, &mut window, &session, "propose_decision", &propose("Use tabs", "Tabs.", "")).await;
+    assert!(refused.starts_with("decision_not_said"), "{refused}");
+    // The words of the agent are no decision of the user.
+    let refused = call(&home, &mut window, &session, "propose_decision", &propose("You said: Use four", "Four.", "")).await;
+    assert!(refused.starts_with("decision_not_said"), "{refused}");
+    assert!(window.decisions(&project).await.is_empty());
+
+    call(&home, &mut window, &session, "propose_decision", &propose("four spaces", "Four spaces.", "")).await;
+    let [open] = &window.decisions(&project).await[..] else { panic!() };
+    assert_eq!((open.state, open.response.as_str()), (RulingState::Proposed, "Use four spaces, please."));
+    assert!(!home.project().join("rules.md").exists());
+    assert_eq!(call(&home, &mut window, &session, "list_decisions", "{}").await, "[]");
+
+    let approve = |wording: &str| Verdict::Approve { title: "Indent".into(), wording: wording.into(), document: "rules.md".into() };
+    let settle = |decision: &str, verdict| Request::SettleDecision { project: project.clone(), decision: decision.into(), verdict };
+    window.ask(settle(&open.id, approve("Exactly four spaces."))).await;
+    window.hear(&Event::Decisions { project: project.clone() }).await;
+    let file = home.project().join("rules.md");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "## Indent\n\nExactly four spaces.\n");
+    assert_eq!(window.link.request(settle(&open.id, Verdict::Reject)).await.unwrap_err().code, "decision_settled");
+    assert!(call(&home, &mut window, &session, "list_decisions", "{}").await.contains("Exactly four spaces."));
+
+    call(&home, &mut window, &session, "propose_decision", &propose("four spaces", "Two spaces.", &open.id)).await;
+    let newer = window.decisions(&project).await[0].clone();
+    std::fs::write(&file, "# Rules\n\n## Indent\n\nThree spaces.\n").unwrap();
+    assert!(!window.decisions(&project).await[1].intact, "a change outside has to show");
+    assert_eq!(window.link.request(settle(&newer.id, approve("Two spaces."))).await.unwrap_err().code, "decision_text_changed");
+    std::fs::write(&file, "# Rules\n\n## Indent\n\nExactly four spaces.\n\n## Names\n\nShort.\n").unwrap();
+    window.ask(settle(&newer.id, approve("Two spaces."))).await;
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "# Rules\n\n## Indent\n\nTwo spaces.\n\n## Names\n\nShort.\n");
+    let states: Vec<_> = window.decisions(&project).await.iter().map(|d| (d.state, d.intact)).collect();
+    assert_eq!(states, [(RulingState::Active, true), (RulingState::Superseded, true)]);
+
+    home.kill();
+    home.start();
+    let window = home.window().await;
+    let project = home.open(&window).await;
+    assert_eq!(window.decisions(&project).await.len(), 2);
+}
+
+fn helper(window: &Window) -> Option<(String, String, Progress)> {
+    window.seen.iter().rev().find_map(|e| match &e.body {
+        Body::Helper { session, account, progress, .. } => Some((session.clone(), account.clone(), *progress)),
+        _ => None,
+    })
+}
+
+#[tokio::test]
+async fn a_helper_starts_only_after_approval_and_returns_a_summary() {
+    let mut home = Home::new();
+    home.start();
+    let mut window = home.window().await;
+    let accounts = with_accounts(&home, &window, &[(Tool::Codex, ".codex"), (Tool::Claude, ".claude")]).await;
+    let project = home.open(&window).await;
+    let session = begin_on(&mut window, &project, &accounts[0], ApprovalMode::ToolSettings).await;
+    window.ask(Request::WatchDocuments { project: project.clone() }).await;
+    let names = call(&home, &mut window, &session, "list_accounts", "{}").await;
+    assert!(names.contains(r#""tool":"claude""#) && !names.contains(home.folder.path().to_str().unwrap()), "{names}");
+
+    std::fs::write(home.project().join("fields.json"), r#"{"task":"Read the notes","account":".claude"}"#).unwrap();
+    window.say(&session, "tool start_helper @fields.json").await;
+    decide(&mut window, &session, false).await;
+    window.until("the end", |w| w.state == SessionState::Ready).await;
+    assert!(window.answers().last().unwrap().starts_with("helper_declined"));
+    assert_eq!(window.sessions(&project).await.len(), 1);
+
+    window.say(&session, "tool start_helper @fields.json").await;
+    decide(&mut window, &session, true).await;
+    window.hear(&Event::Sessions { project: project.clone() }).await;
+    window.until("the helper", |w| w.state == SessionState::Ready && helper(w).is_some_and(|h| h.2 == Progress::Completed)).await;
+    let (id, account, _) = helper(&window).unwrap();
+    assert_eq!(account, ".claude");
+    let sessions = window.sessions(&project).await;
+    let own = sessions.iter().find(|s| s.id == id).unwrap();
+    assert_eq!((own.kind, own.tool, own.parent.as_deref()), (SessionKind::Helper, Tool::Claude, Some(session.as_str())));
+    assert_eq!(own.title, "Read the notes");
+    window.say(&session, &format!("tool wait_for_helper {id}")).await;
+    window.until("the summary", |w| w.state == SessionState::Ready && w.answers().last().is_some_and(|a| a.contains("## Your part"))).await;
+    assert_eq!(window.fill.map(|f| f.size), Some(10000));
+
+    // A helper on the same tool shows what it may do and how the lead ends it.
+    let next = home.project().join("fields.json");
+    std::fs::write(&next, r#"{"task":"Look around"}"#).unwrap();
+    window.say(&session, "tool start_helper @fields.json").await;
+    decide(&mut window, &session, true).await;
+    window.until("the second helper", |w| w.state == SessionState::Ready && helper(w).is_some_and(|h| h.0 != id && h.2 == Progress::Completed)).await;
+    let (second, account, _) = helper(&window).unwrap();
+    assert_eq!(account, ".codex", "without a name the account of the lead is used");
+    let mut aside = home.window().await;
+    aside.attach(&project, &second, None).await;
+    aside.until("a ready helper", |w| w.state == SessionState::Ready).await;
+    for name in ["start_helper", "propose_decision"] {
+        std::fs::write(&next, r#"{"task":"More","title":"a","wording":"b","quote":"tool","document":"c.md"}"#).unwrap();
+        let before = aside.answers().len();
+        aside.say(&second, &format!("tool {name} @fields.json")).await;
+        aside.until("the refusal", |w| w.state == SessionState::Ready && w.answers().len() > before).await;
+        assert!(aside.answers().last().unwrap().starts_with("helper_not_allowed"));
+    }
+    aside.say(&second, "stream 1000").await;
+    aside.until("some work", |w| w.answers().last().is_some_and(|a| a.contains("part 3 "))).await;
+    window.say(&session, &format!("tool stop_helper {second}")).await;
+    aside.until("the stop", |w| w.state == SessionState::Interrupted).await;
+    window.until("the end", |w| w.state == SessionState::Ready).await;
+
+    let own_way = Request::StartSession {
+        project,
+        tool: Tool::Codex,
+        account: None,
+        approvals: ApprovalMode::ToolSettings,
+        kind: SessionKind::Helper,
+        origin: None,
+        first: None,
+    };
+    assert_eq!(window.link.request(own_way).await.unwrap_err().code, "helper_not_allowed");
 }
 
 // --- Leaving for a newer version ---

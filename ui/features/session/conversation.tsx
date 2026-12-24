@@ -6,10 +6,10 @@
  */
 
 import { type KeyboardEvent, useCallback, useState } from "react";
-import type { Request, Session } from "../../shared/contract";
-import { text } from "../../shared/text";
+import type { Fill, Request, Session } from "../../shared/contract";
+import { language, text } from "../../shared/text";
 import { Continuity } from "./continuity";
-import { StopJob } from "./entry";
+import { OpenSession, StopJob } from "./entry";
 import { Messages } from "./messages";
 import type { Model } from "./model";
 import { Passage, type Quote, withQuote } from "./quote";
@@ -24,10 +24,14 @@ type Props = {
   /** A chosen passage that travels with the next message. */
   quote?: Quote | null;
   onQuoteUsed?: () => void;
+  /** Shows another session, such as a helper of this one. */
+  onOpen?: (session: string) => void;
 };
 
+const ignore = () => {};
+
 /** Shows a session and lets the user talk to it. */
-export function Conversation({ model, act, about, quote = null, onQuoteUsed = () => {} }: Props) {
+export function Conversation({ model, act, about, quote = null, onQuoteUsed = ignore, onOpen = ignore }: Props) {
   const { session, state, tools, leftovers } = model;
   const onAnswer = useCallback(
     (entry: string, accept: boolean) => void act({ method: "answer", session, entry, accept }),
@@ -37,7 +41,9 @@ export function Conversation({ model, act, about, quote = null, onQuoteUsed = ()
   return (
     <section className="conversation">
       <StopJob value={onStopJob}>
-        <Messages entries={model.entries} onAnswer={onAnswer} />
+        <OpenSession value={onOpen}>
+          <Messages entries={model.entries} onAnswer={onAnswer} />
+        </OpenSession>
       </StopJob>
       {leftovers.length > 0 && (
         <section className="request" aria-label={text("leftovers.title")} role="alert">
@@ -54,6 +60,7 @@ export function Conversation({ model, act, about, quote = null, onQuoteUsed = ()
       <footer>
         <div className="status" role="status">
           <span className={`state ${state}`}>{text(`state.${state}`)}</span>
+          {about && <Filled fill={model.fill} />}
           {tools.map((tool) => (
             <span key={tool.name}>{text(tool.failed ? "tool.failed" : "tool.starting", { name: tool.name })}</span>
           ))}
@@ -71,8 +78,20 @@ export function Conversation({ model, act, about, quote = null, onQuoteUsed = ()
   );
 }
 
+// The tool measures this itself. Nothing is guessed when it says nothing.
+function Filled({ fill }: { fill: Fill | null }) {
+  if (!fill) return <span title={text("context.help")}>{text("context.unknown")}</span>;
+  const number = (value: number) => value.toLocaleString(language);
+  const exact = text("context.exact", { used: number(fill.used), size: number(fill.size) });
+  return (
+    <span title={`${exact} ${text("context.help")}`}>
+      {text("context.filled", { percent: String(Math.round((100 * fill.used) / fill.size)) })}
+    </span>
+  );
+}
+
 // The text stays in the field until the core has stored it.
-function Composer({ model: { session, state }, act, quote, onQuoteUsed }: Required<Omit<Props, "about">>) {
+function Composer({ model: { session, state }, act, quote, onQuoteUsed }: Required<Omit<Props, "about" | "onOpen">>) {
   const [draft, setDraft] = useState("");
   const [stopping, setStopping] = useState(false);
   const free = state === "ready" || state === "interrupted" || state === "awaiting_quota";

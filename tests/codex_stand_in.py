@@ -7,7 +7,8 @@ Set DESK_CODEX to its path and the core uses it in place of Codex. The first wor
 message chooses what happens. The check before a handoff succeeds unless the project holds a file
 named blocked. stream sends an answer in parts, run starts a shell command, quota fails as an
 exhausted account and stays exhausted for some seconds, folder names its working folder and its
-permissions, account names its settings folder, tool calls a tool of the core with an argument,
+permissions, account names its settings folder, tool calls a tool of the core with an argument or
+with the fields from a JSON file named after @,
 die ends the tool, silent never answers and anything else is echoed.
 
 description: Plays the Codex app server without an account, a model or a network.
@@ -87,8 +88,13 @@ def call(server, name, argument):
         return json.loads(bridge.stdout.readline())["result"]
 
     ask(1, "initialize", protocolVersion="2025-06-18")
-    field = next(t for t in ask(2, "tools/list")["tools"] if t["name"] == name)["inputSchema"]["required"]
-    result = ask(3, "tools/call", name=name, arguments=dict(zip(field, [argument])))
+    # A tool the agent is not offered is called all the same, the core has to refuse it.
+    field = next((t["inputSchema"]["required"] for t in ask(2, "tools/list")["tools"] if t["name"] == name), [])
+    fields = dict(zip(field, [argument]))
+    if argument.startswith("@"):
+        with open(argument[1:]) as f:
+            fields = json.load(f)
+    result = ask(3, "tools/call", name=name, arguments=fields)
     bridge.stdin.close()
     bridge.wait()
     return result["content"][0]["text"]
@@ -165,6 +171,8 @@ def turn(thread, policy, server, tid, text):
         say(["You said: ", text])
     if stops[tid].is_set():
         status = "interrupted"
+    used = {"totalTokens": 1000 * len(turns)}
+    tell("thread/tokenUsage/updated", tokenUsage={"total": used, "last": used, "modelContextWindow": 10000}, **base)
     tell("turn/completed", threadId=thread, turn={"id": tid, "status": status, "error": error})
 
 

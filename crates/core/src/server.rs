@@ -5,11 +5,11 @@
 
 use crate::translate::{self, out};
 use application::contracts::Draft;
-use application::{Accounts, Documents, Failure, Git, NewSession, Sessions, Workspace};
+use application::{About, Accounts, Decisions, Documents, Failure, Git, NewSession, News, Proposal, Sessions, Workspace};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use client::{CONTRACT, Call, Frame, Reply, Request, Response};
-use domain::{AccountId, Decision, EntryId, ProjectId, SessionId};
+use domain::{AccountId, Decision, EntryId, ProjectId, RulingId, RulingState, SessionId};
 use std::collections::HashMap;
 use std::error::Error;
 use std::path::Path;
@@ -19,6 +19,7 @@ use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::signal::unix::{SignalKind, signal};
+use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::mpsc::{Sender, channel};
 use tokio::sync::{Notify, watch};
 use tokio::task::JoinHandle;
@@ -35,7 +36,9 @@ struct Shared {
     sessions: Arc<Sessions>,
     accounts: Arc<Accounts>,
     documents: Documents,
+    decisions: Decisions,
     git: Git,
+    news: News,
     clients: AtomicUsize,
     left: Notify,
     // A newer client waits for this core to leave. It accepts no new work then.
@@ -53,20 +56,25 @@ impl Shared {
     }
 }
 
+/// The use cases a client can reach.
+pub struct Offer {
+    pub workspace: Arc<Workspace>,
+    pub sessions: Arc<Sessions>,
+    pub accounts: Arc<Accounts>,
+    pub documents: Documents,
+    pub decisions: Decisions,
+    pub git: Git,
+    pub news: News,
+}
+
 /// Serves clients until the core is no longer needed.
-pub async fn serve(
-    path: &Path,
-    workspace: Arc<Workspace>,
-    sessions: Arc<Sessions>,
-    accounts: Arc<Accounts>,
-    documents: Documents,
-    git: Git,
-) -> Result<(), Box<dyn Error>> {
+pub async fn serve(path: &Path, offer: Offer) -> Result<(), Box<dyn Error>> {
     // The lock proves that no other core lives, so the file is a remainder of a crash.
     let _ = std::fs::remove_file(path);
     let door = UnixListener::bind(path)?;
     let (clients, left, retiring) = (AtomicUsize::new(0), Notify::new(), AtomicBool::new(false));
-    let shared = Arc::new(Shared { workspace, sessions, accounts, documents, git, clients, left, retiring });
+    let Offer { workspace, sessions, accounts, documents, decisions, git, news } = offer;
+    let shared = Arc::new(Shared { workspace, sessions, accounts, documents, decisions, git, news, clients, left, retiring });
     let user = rustix::process::getuid().as_raw();
     let (mut term, mut int) = (signal(SignalKind::terminate())?, signal(SignalKind::interrupt())?);
     let (mut clock, mut alone_since) = (interval(CHECK), Some(Instant::now()));
@@ -159,7 +167,9 @@ async fn talk(stream: UnixStream, shared: &Shared) {
                 Err(Failure::new(code, format!("the running core uses contract {CONTRACT}")))
             }
             _ if !greeted => Err(Failure::safe("contract_mismatch", "the first request must be hello")),
-            Request::StartSession { .. } | Request::Send { .. } | Request::StartJob { .. } if shared.retiring.load(Ordering::SeqCst) => {
+            Request::StartSession { .. } | Request::Send { .. } | Request::StartJob { .. } | Request::StartHelper { .. }
+                if shared.retiring.load(Ordering::SeqCst) =>
+            {
                 Err(Failure::safe("core_retiring", "a newer window waits for this core to leave"))
             }
             Request::Attach { project, session, after } => {
@@ -191,21 +201,25 @@ async fn talk(stream: UnixStream, shared: &Shared) {
                 });
                 continue;
             }
-            // Both can wait for a long time. A client that leaves gives its request up.
-            request @ (Request::StartJob { .. } | Request::WaitForJob { .. }) => {
+            // All of them can wait for a long time. A client that leaves gives its request up.
+            request @ (Request::StartJob { .. } | Request::WaitForJob { .. } | Request::StartHelper { .. } | Request::WaitForHelper { .. }) => {
                 let (sessions, tx) = (shared.sessions.clone(), tx.clone());
                 let gone = left.subscribe();
                 tokio::spawn(async move {
                     let work = async {
+                        let jobs = |job| Response::Jobs { jobs: vec![out(job)] };
+                        let helpers = |helper| Response::Helpers { helpers: vec![out(helper)] };
                         match request {
-                            Request::StartJob { key, command } => sessions.start_job(&key, command).await,
-                            Request::WaitForJob { key, job } => sessions.wait_for_job(&key, &job).await,
+                            Request::StartJob { key, command } => sessions.start_job(&key, command).await.map(jobs),
+                            Request::WaitForJob { key, job } => sessions.wait_for_job(&key, &job).await.map(jobs),
+                            Request::StartHelper { key, task, account } => sessions.start_helper(&key, task, account).await.map(helpers),
+                            Request::WaitForHelper { key, helper } => sessions.wait_for_helper(&key, &helper).await.map(helpers),
                             _ => unreachable!("matched above"),
                         }
                     };
                     tokio::select! {
                         answer = work => {
-                            let reply = answer.map_or_else(|f| Reply::Error(out(f)), |job| Reply::Ok(Response::Jobs { jobs: vec![out(job)] }));
+                            let reply = answer.map_or_else(|f| Reply::Error(out(f)), Reply::Ok);
                             let _ = tx.send(Frame::Reply { id, reply }).await;
                         }
                         () = closed(gone) => {}
@@ -251,9 +265,29 @@ async fn closed(mut client: watch::Receiver<()>) {
 async fn follow(project: &str, shared: &Shared, tx: Sender<Frame>) -> Result<JoinHandle<()>, Failure> {
     let (changed, mut changes) = channel(1);
     let mut watch = shared.documents.watch(&ProjectId(project.into()), changed).await?;
-    let project = project.to_owned();
+    let (project, mut news) = (project.to_owned(), shared.news.follow());
     Ok(tokio::spawn(async move {
-        while changes.recv().await.is_some() {
+        loop {
+            tokio::select! {
+                changed = changes.recv() => if changed.is_none() { return },
+                heard = news.recv() => {
+                    let (about, what) = match heard {
+                        Ok(news) => news,
+                        Err(RecvError::Lagged(_)) => continue,
+                        Err(RecvError::Closed) => return,
+                    };
+                    let project = project.clone();
+                    let event = match what {
+                        _ if about.0 != project => continue,
+                        About::Sessions => client::Event::Sessions { project },
+                        About::Decisions => client::Event::Decisions { project },
+                    };
+                    if tx.send(Frame::Event { event }).await.is_err() {
+                        return;
+                    }
+                    continue;
+                }
+            }
             sleep(QUIET).await;
             let _ = changes.try_recv();
             let refreshed = tokio::task::spawn_blocking(move || {
@@ -371,6 +405,28 @@ async fn handle(request: Request, shared: &Shared) -> Result<Response, Failure> 
             sessions.stop_job(&SessionId(session), &job);
             Ok(Response::Done)
         }
+        Request::ListDecisions { project } => {
+            Ok(Response::Decisions { decisions: shared.decisions.list(&ProjectId(project)).await?.into_iter().map(out).collect() })
+        }
+        Request::SettleDecision { project, decision, verdict } => {
+            shared.decisions.settle(&ProjectId(project), RulingId(decision), translate::verdict(verdict)).await.map(done)
+        }
+        Request::ProposeDecision { key, title, wording, quote, document, reason, replaces } => {
+            let said = sessions.said(&key, quote).await?;
+            let proposal = Proposal { title, wording, document, reason, replaces: replaces.map(RulingId) };
+            shared.decisions.propose(said, proposal).await.map(|_| Response::Done)
+        }
+        // An agent only follows what is in force.
+        Request::ReadDecisions { key } => {
+            let mut list = shared.decisions.list(&sessions.project_of(&key)?).await?;
+            list.retain(|d| d.ruling.state == RulingState::Active);
+            Ok(Response::Decisions { decisions: list.into_iter().map(out).collect() })
+        }
+        Request::HelperAccounts { key } => {
+            Ok(Response::Accounts { accounts: sessions.helper_accounts(&key)?.into_iter().map(out).collect(), found: Vec::new() })
+        }
+        Request::ListHelpers { key } => Ok(Response::Helpers { helpers: sessions.helpers(&key).await?.into_iter().map(out).collect() }),
+        Request::EndHelper { key, helper } => sessions.end_helper(&key, &helper).await.map(done),
         Request::ListJobs { key } => Ok(Response::Jobs { jobs: sessions.jobs(&key)?.into_iter().map(out).collect() }),
         Request::EndJob { key, job } => sessions.end_job(&key, &job).map(done),
         Request::HandOff { session, account } => sessions.hand_off(&SessionId(session), AccountId(account)).await.map(done),
@@ -382,6 +438,8 @@ async fn handle(request: Request, shared: &Shared) -> Result<Response, Failure> 
         | Request::ReadUsage { .. }
         | Request::StartJob { .. }
         | Request::WaitForJob { .. }
+        | Request::StartHelper { .. }
+        | Request::WaitForHelper { .. }
         | Request::WatchDocuments { .. } => {
             unreachable!("handled by the caller")
         }

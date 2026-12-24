@@ -10,6 +10,7 @@ import type {
   QuotaPolicy,
   Request,
   Response,
+  Ruling,
   Session,
   SessionState,
 } from "../shared/contract";
@@ -59,6 +60,7 @@ let entries: Entry[];
 let trusted: boolean;
 let seq: number;
 let documents: Document[];
+let decisions: Ruling[];
 const lead = (): Session => ({
   id: "s",
   tool: "codex",
@@ -67,6 +69,7 @@ const lead = (): Session => ({
   state,
   kind: "lead",
   origin: null,
+  parent: null,
   policy,
 });
 
@@ -78,6 +81,7 @@ beforeEach(() => {
   core.requests = [];
   [core.refuse, core.renewed, core.renewal] = [[], [], Promise.resolve()];
   documents = [];
+  decisions = [];
   policy = { when: "ask" };
   core.answer = (request) => {
     if (request.method === "recent_projects") return { type: "projects", projects: [project] };
@@ -85,10 +89,16 @@ beforeEach(() => {
     if (request.method === "list_sessions") return { type: "sessions", sessions: [lead()] };
     if (request.method === "list_active") return { type: "sessions", sessions: state === "working" ? [lead()] : [] };
     if (request.method === "list_accounts") return { type: "accounts", accounts: [], found: [] };
+    if (request.method === "list_decisions") return { type: "decisions", decisions };
     if (request.method === "git_status") return { type: "git_status", status: null };
     if (request.method === "list_documents") return { type: "documents", documents };
     if (request.method === "attach") {
-      return { type: "attached", cursor: { stream: "x", seq }, view: { state, entries, leftovers: [] }, missed: [] };
+      return {
+        type: "attached",
+        cursor: { stream: "x", seq },
+        view: { state, entries, leftovers: [], fill: null },
+        missed: [],
+      };
     }
     return undefined;
   };
@@ -221,6 +231,102 @@ test("a side question opens beside the lead conversation", async () => {
   expect(window.textContent).toContain(text("questions.note", { tool: "Claude Code" }));
   await userEvent.click(screen.getByRole("button", { name: text("questions.close") }));
   expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+test("the answer to a side question reaches the lead agent only when the user passes it on", async () => {
+  await openProject();
+  const usual = core.answer;
+  const question = { ...lead(), id: "q", title: "Why?", kind: "question" } as const;
+  entries = [{ id: "a", body: { kind: "agent", text: "Because.", finished: true } }];
+  core.answer = (request) => {
+    if (request.method === "list_sessions") return { type: "sessions", sessions: [lead(), question] };
+    return usual(request);
+  };
+  await act(async () => core.send([{ about: "sessions", project: "p" }]));
+  await userEvent.click(await screen.findByRole("button", { name: /Why\?/ }));
+  await click("questions.hand");
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(screen.getByText("Because.").tagName).toBe("BLOCKQUOTE");
+  expect(core.requests.some((r) => r.method === "send")).toBe(false);
+  await userEvent.type(screen.getByRole("textbox"), "Use this{Enter}");
+  const sent = `Use this\n\n${text("quote.answer")}\n\n> Because.`;
+  expect(core.requests).toContainEqual({ method: "send", session: "s", text: sent });
+});
+
+test("a helper appears below its agent and can be stopped there", async () => {
+  await openProject();
+  const usual = core.answer;
+  const helper = { ...lead(), id: "h", title: "Read the notes", kind: "helper", parent: "s" } as const;
+  let working: SessionState = "working";
+  core.answer = (request) => {
+    if (request.method === "list_sessions")
+      return { type: "sessions", sessions: [lead(), { ...helper, state: working }] };
+    if (request.method === "attach" && request.session === "h") {
+      const view = { state: working, entries: [], leftovers: [], fill: { used: 250, size: 1000 } };
+      return { type: "attached", cursor: { stream: "x", seq: 0 }, view, missed: [] };
+    }
+    return usual(request);
+  };
+  await act(async () => core.send([{ about: "sessions", project: "p" }]));
+  await userEvent.click(
+    await screen.findByRole("button", { name: text("sessions.stopNamed", { name: "Read the notes" }) }),
+  );
+  expect(core.requests).toContainEqual({ method: "stop", session: "h" });
+  const body = { kind: "helper", session: "h", account: "work", task: "Read", progress: "running" } as const;
+  await tell({ type: "entry", entry: { id: "e", body } });
+  expect(screen.getByText(text("context.unknown"))).toBeTruthy();
+  await click("helper.open");
+  expect(await screen.findByText(text("context.filled", { percent: "25" }))).toBeTruthy();
+  working = "ready";
+  await act(async () =>
+    core.send([{ about: "session", session: "h", seq: 1, change: { type: "state", state: "ready" } }]),
+  );
+  await screen.findByText(text("helpers.done", { count: "1" }));
+});
+
+test("starting a helper shows its account and its whole task", async () => {
+  await openProject();
+  await tell({ type: "state", state: "awaiting_approval" });
+  const operation = { type: "helper", account: "work", tool: "claude", task: "Read all notes" } as const;
+  await tell({
+    type: "entry",
+    entry: { id: "q", body: { kind: "approval", operation, reason: null, decision: null } },
+  });
+  const request = screen.getByRole("region", { name: text("approval.helper") });
+  for (const part of ["Claude Code · work", "Read all notes", text("helper.cost")])
+    expect(request.textContent).toContain(part);
+});
+
+test("a proposed decision is changed and approved beside the words of the user", async () => {
+  const ruling: Ruling = {
+    id: "d",
+    session: "s",
+    title: "Indent",
+    wording: "Four spaces.",
+    document: "rules.md",
+    response: "Use four spaces, please.",
+    question: "Tabs or spaces?",
+    reason: null,
+    replaces: null,
+    state: "proposed",
+    intact: true,
+  };
+  await openProject();
+  decisions = [ruling];
+  await act(async () => core.send([{ about: "decisions", project: "p" }]));
+  await userEvent.click(await screen.findByRole("button", { name: text("decisions.waiting", { count: "1" }) }));
+  expect(screen.getByText(ruling.response)).toBeTruthy();
+  const field = () => screen.getByLabelText(text("decisions.wording"));
+  await userEvent.type(field(), " Always.");
+  // The changed text outlives a look at another tab.
+  await click("git.title");
+  await userEvent.click(screen.getByRole("button", { name: text("decisions.waiting", { count: "1" }) }));
+  expect(field()).toHaveProperty("value", "Four spaces. Always.");
+  decisions = [{ ...ruling, state: "active", intact: false }];
+  await click("decisions.approve");
+  const verdict = { is: "approve", title: "Indent", wording: "Four spaces. Always.", document: "rules.md" };
+  expect(core.requests).toContainEqual({ method: "settle_decision", project: "p", decision: "d", verdict });
+  expect(await screen.findByText(text("decisions.changed"))).toBeTruthy();
 });
 
 test("only an account of an installed tool can be chosen and its limits are shown", async () => {
@@ -359,6 +465,16 @@ test("closing asks only while an agent works", async () => {
     expect(result).toBe(closes);
     expect(core.requests.some((r) => r.method === "stop_all")).toBe(choice === "closing.stop");
   }
+});
+
+test("closing names a long job that runs without an agent", async () => {
+  await openProject();
+  const usual = core.answer;
+  core.answer = (request) =>
+    request.method === "list_active" ? { type: "sessions", sessions: [lead()] } : usual(request);
+  await act(async () => void core.mayClose());
+  await screen.findByText(text("closing.jobs"));
+  expect(screen.queryByText(text("closing.title"))).toBeNull();
 });
 
 test("an older core finishes before the project opens", async () => {

@@ -1089,3 +1089,96 @@ input[type="text"] {
   font: inherit;
   color: inherit;
 }
+
+.decisions {
+  flex: 1;
+  padding: 18px 24px 48px;
+  overflow: auto;
+}
+
+.decisions > * {
+  max-width: 960px;
+  margin-inline: auto;
+}
+
+.decisions h2 {
+  margin-block: 20px 8px;
+}
+
+.decisions h3 {
+  margin: 0 0 6px;
+  font-size: 17px;
+  font-weight: 600;
+}
+
+.decisions blockquote {
+  margin: 4px 0 12px;
+  padding: 4px 12px;
+  border-left: 3px solid var(--chosen);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.decisions .row {
+  flex-wrap: wrap;
+}
+
+.decisions .row > * {
+  flex: none;
+  max-width: 100%;
+}
+
+.review {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(280px, 100%), 1fr));
+  align-items: start;
+  gap: 16px 24px;
+  margin-bottom: 16px;
+  padding: 16px;
+  border: 2px solid var(--action);
+  border-radius: var(--radius);
+}
+
+.proposed {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.proposed label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.settled {
+  padding: 14px 0;
+  border-top: 1px solid var(--line);
+}
+
+.settled details {
+  margin: 6px 0;
+}
+
+.branch {
+  display: flex;
+  align-items: center;
+}
+
+.branch .end {
+  flex: none;
+  width: auto;
+  padding: 6px 8px;
+  color: var(--soft);
+  font-size: 11px;
+}
+
+nav .list summary {
+  margin-left: 20px;
+  font-size: 13px;
+}
+
+.hand {
+  flex: none;
+  margin: 0 14px 14px;
+}

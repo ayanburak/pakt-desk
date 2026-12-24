@@ -70,10 +70,55 @@ pub fn kind(from: c::SessionKind) -> domain::SessionKind {
     match from {
         c::SessionKind::Lead => domain::SessionKind::Lead,
         c::SessionKind::Question => domain::SessionKind::Question,
+        c::SessionKind::Helper => domain::SessionKind::Helper,
+    }
+}
+
+pub fn verdict(from: c::Verdict) -> application::Verdict {
+    match from {
+        c::Verdict::Approve { title, wording, document } => application::Verdict::Approve { title, wording, document },
+        c::Verdict::Reject => application::Verdict::Reject,
     }
 }
 
 // --- To the client ---
+
+impl Out<c::Ruling> for application::Listed {
+    fn out(self) -> c::Ruling {
+        let Self { ruling: r, intact } = self;
+        let state = match r.state {
+            domain::RulingState::Proposed => c::RulingState::Proposed,
+            domain::RulingState::Active => c::RulingState::Active,
+            domain::RulingState::Rejected => c::RulingState::Rejected,
+            domain::RulingState::Superseded => c::RulingState::Superseded,
+        };
+        c::Ruling {
+            id: r.id.0,
+            session: r.session.0,
+            title: r.title,
+            wording: r.wording,
+            document: r.document,
+            response: r.response,
+            question: r.question,
+            reason: r.reason,
+            replaces: r.replaces.map(|old| old.0),
+            state,
+            intact,
+        }
+    }
+}
+
+impl Out<c::Helper> for application::Helper {
+    fn out(self) -> c::Helper {
+        c::Helper { id: self.id.0, account: self.account, state: self.state.out(), answer: self.answer }
+    }
+}
+
+impl Out<c::Fill> for domain::Fill {
+    fn out(self) -> c::Fill {
+        c::Fill { used: self.used, size: self.size }
+    }
+}
 
 impl Out<c::Tool> for domain::Tool {
     fn out(self) -> c::Tool {
@@ -180,6 +225,7 @@ impl Out<c::SessionKind> for domain::SessionKind {
         match self {
             Self::Lead => c::SessionKind::Lead,
             Self::Question => c::SessionKind::Question,
+            Self::Helper => c::SessionKind::Helper,
         }
     }
 }
@@ -225,6 +271,7 @@ impl Out<c::Session> for domain::Session {
             state: self.state.out(),
             kind: self.kind.out(),
             origin: self.origin,
+            parent: self.parent.map(|p| p.0),
             policy: self.policy.out(),
         }
     }
@@ -238,7 +285,7 @@ impl Out<c::Leftover> for domain::Leftover {
 
 impl Out<c::View> for application::View {
     fn out(self) -> c::View {
-        c::View { state: self.state.out(), entries: all(self.entries), leftovers: all(self.leftovers) }
+        c::View { state: self.state.out(), entries: all(self.entries), leftovers: all(self.leftovers), fill: self.fill.map(out) }
     }
 }
 
@@ -260,6 +307,7 @@ impl Out<c::Body> for domain::Body {
             Self::Approval(a) => c::Body::Approval { operation: a.operation.out(), reason: a.reason, decision: a.decision.map(out) },
             Self::Notice { code, detail } => c::Body::Notice { code, detail },
             Self::Handoff { from, to, progress, detail } => c::Body::Handoff { from, to, progress: progress.out(), detail },
+            Self::Helper { session, account, task, progress } => c::Body::Helper { session: session.0, account, task, progress: progress.out() },
         }
     }
 }
@@ -269,6 +317,7 @@ impl Out<c::Operation> for domain::Operation {
         match self {
             Self::Command { command, folder } => c::Operation::Command { command, folder },
             Self::Files { paths } => c::Operation::Files { paths },
+            Self::Helper { account, tool, task } => c::Operation::Helper { account, tool: tool.out(), task },
             Self::Other { name, detail } => c::Operation::Other { name, detail },
         }
     }
@@ -287,6 +336,7 @@ impl Out<c::Change> for application::Change {
             Self::Text { entry, text } => c::Change::Text { entry: entry.0, text },
             Self::State(state) => c::Change::State { state: state.out() },
             Self::Leftovers(list) => c::Change::Leftovers { leftovers: all(list) },
+            Self::Filled(fill) => c::Change::Filled { fill: fill.out() },
             Self::Tool { name, status, detail } => c::Change::Tool { name, status: status.out(), detail },
         }
     }

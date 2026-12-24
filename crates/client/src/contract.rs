@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 /// Version both sides must share.
-pub const CONTRACT: u32 = 5;
+pub const CONTRACT: u32 = 6;
 
 // --- Frames ---
 
@@ -146,7 +146,51 @@ pub enum Request {
         session: String,
         job: String,
     },
-    /// The next four come from an agent. Its key names the session.
+    /// Lists the decisions of a project, the newest first.
+    ListDecisions {
+        project: String,
+    },
+    /// Follows the answer of the user to a proposed decision.
+    SettleDecision {
+        project: String,
+        decision: String,
+        verdict: Verdict,
+    },
+    /// Every request with a key comes from an agent. The key names its session.
+    ProposeDecision {
+        key: String,
+        title: String,
+        wording: String,
+        /// Words of the user that the proposal rests on.
+        quote: String,
+        document: String,
+        reason: Option<String>,
+        replaces: Option<String>,
+    },
+    ReadDecisions {
+        key: String,
+    },
+    HelperAccounts {
+        key: String,
+    },
+    /// Answered once the user has decided.
+    StartHelper {
+        key: String,
+        task: String,
+        account: Option<String>,
+    },
+    ListHelpers {
+        key: String,
+    },
+    /// Answered when the helper stops working, or after a while when it still works.
+    WaitForHelper {
+        key: String,
+        helper: String,
+    },
+    EndHelper {
+        key: String,
+        helper: String,
+    },
     StartJob {
         key: String,
         command: String,
@@ -226,6 +270,12 @@ pub enum Request {
 pub enum Response {
     Jobs {
         jobs: Vec<Job>,
+    },
+    Decisions {
+        decisions: Vec<Ruling>,
+    },
+    Helpers {
+        helpers: Vec<Helper>,
     },
     Done,
     Projects {
@@ -311,7 +361,55 @@ pub struct Session {
     pub state: SessionState,
     pub kind: SessionKind,
     pub origin: Option<String>,
+    /// The session whose agent asked for this helper.
+    pub parent: Option<String>,
     pub policy: QuotaPolicy,
+}
+
+/// A project decision. The product calls it a decision, that name already belongs to approvals.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct Ruling {
+    pub id: String,
+    pub session: String,
+    pub title: String,
+    pub wording: String,
+    pub document: String,
+    /// The message of the user, word for word.
+    pub response: String,
+    /// What the agent had said before that message.
+    pub question: Option<String>,
+    pub reason: Option<String>,
+    pub replaces: Option<String>,
+    pub state: RulingState,
+    /// False when an active decision reads differently in its document.
+    pub intact: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum RulingState {
+    Proposed,
+    Active,
+    Rejected,
+    Superseded,
+}
+
+/// The user may change the text before approving it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "is", rename_all = "snake_case")]
+pub enum Verdict {
+    Approve { title: String, wording: String, document: String },
+    Reject,
+}
+
+/// What an agent learns about its helper.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct Helper {
+    pub id: String,
+    pub account: String,
+    pub state: SessionState,
+    /// The last answer once the helper has stopped working.
+    pub answer: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -405,6 +503,7 @@ pub struct ToolInfo {
 pub enum SessionKind {
     Lead,
     Question,
+    Helper,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -458,6 +557,16 @@ pub struct View {
     pub state: SessionState,
     pub entries: Vec<Entry>,
     pub leftovers: Vec<Leftover>,
+    pub fill: Option<Fill>,
+}
+
+/// How many tokens the working memory of a conversation holds, as reported by its tool.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct Fill {
+    #[ts(type = "number")]
+    pub used: u64,
+    #[ts(type = "number")]
+    pub size: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -517,6 +626,13 @@ pub enum Body {
         progress: Progress,
         detail: String,
     },
+    /// Another agent works on a part of the task in the named session.
+    Helper {
+        session: String,
+        account: String,
+        task: String,
+        progress: Progress,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -544,6 +660,7 @@ pub enum Progress {
 pub enum Operation {
     Command { command: String, folder: Option<String> },
     Files { paths: Vec<String> },
+    Helper { account: String, tool: Tool, task: String },
     Other { name: String, detail: String },
 }
 
@@ -612,6 +729,13 @@ pub enum Event {
     Documents {
         project: String,
     },
+    /// The list of sessions changed without a request of this client.
+    Sessions {
+        project: String,
+    },
+    Decisions {
+        project: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -637,6 +761,9 @@ pub enum Change {
     },
     Leftovers {
         leftovers: Vec<Leftover>,
+    },
+    Filled {
+        fill: Fill,
     },
     Tool {
         name: String,
@@ -666,7 +793,7 @@ mod tests {
         macro_rules! add {
             ($($name:ty),*) => { $(file.push_str(&format!("\nexport {}\n", <$name>::decl(&config)));)* };
         }
-        add!(Job, JobState, QuotaPolicy, AccountOrder, Account, Setup, Usage, UsageWindow);
+        add!(Ruling, RulingState, Verdict, Helper, Fill, Job, JobState, QuotaPolicy, AccountOrder, Account, Setup, Usage, UsageWindow);
         add!(Event, Tool, ToolInfo, GitStatus, FileChange, ChangeKind, Commit, Side, SessionKind, Document, DiskText, Draft);
         add!(ErrorInfo, Request, Response, Project, Session, ApprovalMode, SessionState, Cursor, View, Leftover, Entry);
         add!(Body, Delivery, Progress, Operation, Decision, SessionEvent, Change, ToolStatus);

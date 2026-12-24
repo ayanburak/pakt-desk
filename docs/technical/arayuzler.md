@@ -28,6 +28,7 @@ The published messages are defined in `crates/client/src/contract.rs`, which als
 | `AccountStore` | Providers | Keep the accounts the user added and their order | Accounts |
 | `AccountFinder` | Providers | Find tool setups on the computer without reading them | Accounts |
 | `DraftStore` | Documents | Keep unsaved text | Documents |
+| `RulingStore` | Decisions | Keep proposed and approved decisions with their history | Decisions |
 | `ProviderAdapter` | Providers | Connect one AI tool to a session and read its history | Sessions |
 | `AgentLink` | Providers | Control one open conversation | Sessions |
 | `CapabilityReader` | Providers | Report what an installed tool supports | Sessions, clients |
@@ -44,7 +45,7 @@ The published messages are defined in `crates/client/src/contract.rs`, which als
 | `Repository` | Git | Read the state, history and comparisons of a repository | Git |
 | `PlatformServices` | Composition | Supply operating system operations | Infrastructure |
 
-The code implements `ProjectStore`, `SessionStore`, `DraftStore`, `ProjectFiles`, `AccountStore`, `AccountFinder`, `CheckpointStore`, `ProviderAdapter`, `CapabilityReader`, `UsageReader`, `AgentLink`, `ProcessHost`, `JobHost` and `Repository`. The others are planned.
+The code implements `ProjectStore`, `SessionStore`, `DraftStore`, `RulingStore`, `ProjectFiles`, `AccountStore`, `AccountFinder`, `CheckpointStore`, `ProviderAdapter`, `CapabilityReader`, `UsageReader`, `AgentLink`, `ProcessHost`, `JobHost` and `Repository`. The others are planned.
 
 ## Events
 
@@ -60,5 +61,7 @@ The code implements `ProjectStore`, `SessionStore`, `DraftStore`, `ProjectFiles`
 | `DecisionActivated` | Decisions | Context, Search, History |
 | `ProcessExited` | Processes | Agents, Sessions, History |
 | `SettingChanged` | Settings | Affected subsystems |
+
+Clients also hear when an agent changed the list of sessions or decisions. This news names only the project, and the client reads the list again.
 
 Changing the responsibility of a contract or the meaning of an event requires an architectural decision. Additions belong in the same commit as their implementation.

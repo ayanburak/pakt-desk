@@ -25,3 +25,4 @@ identity!(ProjectId);
 identity!(SessionId);
 identity!(EntryId);
 identity!(AccountId);
+identity!(RulingId);

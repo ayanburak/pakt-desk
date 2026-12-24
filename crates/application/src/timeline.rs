@@ -11,7 +11,7 @@
 
 use crate::contracts::ToolStatus;
 use crate::new_id;
-use domain::{Entry, Leftover, SessionId, SessionState};
+use domain::{Entry, Fill, Leftover, SessionId, SessionState};
 use std::collections::VecDeque;
 use tokio::sync::mpsc::{Receiver, Sender, channel};
 
@@ -48,6 +48,7 @@ pub enum Change {
     },
     State(SessionState),
     Leftovers(Vec<Leftover>),
+    Filled(Fill),
     Tool {
         name: String,
         status: ToolStatus,
@@ -60,6 +61,8 @@ pub struct View {
     pub state: SessionState,
     pub entries: Vec<Entry>,
     pub leftovers: Vec<Leftover>,
+    /// Missing until the tool has reported it since the core started.
+    pub fill: Option<Fill>,
 }
 
 /// What a client receives when it attaches.
@@ -100,6 +103,7 @@ impl Timeline {
             }
             Change::State(state) => self.view.state = *state,
             Change::Leftovers(list) => self.view.leftovers = list.clone(),
+            Change::Filled(fill) => self.view.fill = Some(*fill),
             Change::Tool { .. } => {}
         }
         self.seq += 1;
@@ -152,7 +156,7 @@ mod tests {
     use super::*;
 
     fn timeline() -> Timeline {
-        Timeline::new(SessionId("s".into()), View { state: SessionState::Ready, entries: vec![], leftovers: vec![] })
+        Timeline::new(SessionId("s".into()), View { state: SessionState::Ready, entries: vec![], leftovers: vec![], fill: None })
     }
 
     fn tool(n: usize) -> Change {

@@ -2,7 +2,7 @@
 //! importable: no
 //!
 //! Started with the word job and a folder it only looks after one long command. With the word bridge
-//! it offers those jobs to an agent.
+//! it offers functions of the core to an agent.
 //!
 //! A client starts it when no core answers. It leaves on its own once nobody needs it.
 //! DESK_CODEX, DESK_CLAUDE and DESK_ANTIGRAVITY replace the program of a tool,
@@ -14,7 +14,7 @@ mod server;
 mod translate;
 
 use application::contracts::{Adapters, Bridge};
-use application::{Accounts, Documents, Git, Outside, Sessions, Workspace};
+use application::{Accounts, Decisions, Documents, Git, News, Outside, Sessions, Workspace};
 use client::Locations;
 use domain::Tool;
 use infrastructure::{Antigravity, Claude, Codex, InstalledGit, LinuxProcesses, LocalAccounts, LocalFiles, LocalJobs, Storage};
@@ -84,12 +84,14 @@ async fn run(places: Locations) -> Result<(), Box<dyn Error>> {
         variables: vec![("XDG_RUNTIME_DIR".into(), runtime.display().to_string())],
     });
     let jobs = Arc::new(LocalJobs::new(places.state.join("jobs"), own));
+    let news = News::default();
     let (store, checkpoints, processes) = (storage.clone(), storage.clone(), Arc::new(LinuxProcesses));
-    let outside = Outside { store, checkpoints, adapters, accounts: accounts.clone(), processes, jobs, bridge };
+    let outside = Outside { store, checkpoints, adapters, accounts: accounts.clone(), processes, jobs, bridge, news: news.clone() };
     let sessions = Arc::new(Sessions::new(workspace.clone(), outside, aside));
-    let documents = Documents::new(workspace.clone(), Arc::new(LocalFiles), storage);
+    let documents = Documents::new(workspace.clone(), Arc::new(LocalFiles), storage.clone());
+    let decisions = Decisions::new(workspace.clone(), Arc::new(LocalFiles), storage, news.clone());
     let git = Git::new(workspace.clone(), Arc::new(InstalledGit));
-    server::serve(&places.socket(), workspace, sessions, accounts, documents, git).await
+    server::serve(&places.socket(), server::Offer { workspace, sessions, accounts, documents, decisions, git, news }).await
 }
 
 // Only the user may look inside, the folders hold conversations and the control socket. The web

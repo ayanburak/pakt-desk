@@ -84,9 +84,31 @@ Each job is watched by a small process of its own that writes down the output an
 
 Nobody wakes an agent when a job ends. The agent waits with `wait_for_job`, or the user sends a message.
 
+## Decisions
+
+The lead agent hands in a proposal with `propose_decision` and goes on without waiting. It names a title, the wording, the document and a quote from the user. The core looks for the quote in the messages of the user and stores that message with the proposal. It refuses a quote it cannot find, and text the user only quoted from a document does not count. An agent therefore cannot invent the words of the user.
+
+Only the interface can approve. The user sees the original message beside the wording and can change the title, the wording and the document first. `list_decisions` gives agents the decisions in force and tells them when a document was edited afterwards.
+
+## Helper agents
+
+The lead agent gives a part of its task to another agent with `start_helper` and can name one of the accounts from `list_accounts`. The user approves every start in the conversation of the lead agent and sees the tool, the account and the whole task. The settings of a tool cannot skip this question.
+
+A helper is a session of its own in the same folder and inherits the approval mode of its lead. It sees only its task. The lead receives the last answer of the helper, cut after 6,000 characters, through `wait_for_helper` or `list_helpers`. The rest stays in the conversation of the helper, which the user can open. A helper can start long jobs and read decisions. It cannot start helpers or propose decisions, because its instructions were written by an agent.
+
+A helper goes on when the lead agent stops, and the user can stop each one in the sidebar. Nobody wakes the lead when a helper ends. Nothing keeps two agents from changing the same file at the same time. Antigravity can be a helper but cannot start one, because it offers no bridge for one session.
+
+## Context use
+
+The application shows only what a tool reports. Codex sends `thread/tokenUsage/updated` with the tokens of the last request and the size of the window. Claude Code reports the tokens with each answer and the size of the window in `modelUsage` at the end of a turn, as its [SDK reference](https://code.claude.com/docs/en/agent-sdk/typescript) describes. Antigravity reports nothing. The value is not stored, so it is unknown after a restart until the next turn ends.
+
 ## Live trials of a transfer
 
 On 2026-12-23 a job of 45 seconds was started, its agent stopped and the task handed over. Three pairs passed: Codex to Codex, Claude Code to Claude Code and Codex to Claude Code. The job ran once, the latest message arrived unchanged and the new agent finished the task. The check took 6 to 21 seconds. The first run between two Codex accounts revealed the stored permissions described above. A really exhausted limit has not been observed yet.
+
+## Live trial of decisions and helpers
+
+On 2026-12-24 two short sessions ran at the same time, one led by Codex with a helper on Claude Code and one the other way round. Both agents proposed the decision of the user in the wording of the user, waited for the helper and answered with the word only the helper had read. The approved texts reached their documents. All four sessions reported their context use. The sessions took 23 and 30 seconds. Antigravity was not part of this trial.
 
 ## Provider rules reviewed on 2026-12-22
 
